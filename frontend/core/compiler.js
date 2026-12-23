@@ -289,7 +289,9 @@ function detectConflicts(profileMachining, minSpacingMm) {
           const a = hits[i];
           const b = hits[j];
           if (a.source === b.source && a.face === b.face) continue;
-          const dist = Math.abs(b.offset_mm - a.offset_mm);
+          const dx = b.offset_mm - a.offset_mm;
+          const dy = Number(b.cross_offset_mm ?? 0) - Number(a.cross_offset_mm ?? 0);
+          const dist = Math.hypot(dx, dy);
           if (dist < minSpacingMm) {
             const pairKey = `${face}|${[a.source, b.source].sort().join('|')}`;
             if (seenPairs.has(pairKey)) continue;
