@@ -1,0 +1,69 @@
+/**
+ * Offline-capable Service Worker (Network-First strategy with versioned cache).
+ * Ensures users get fresh releases immediately when online, while working offline.
+ */
+
+const CACHE_NAME = 'maycad-machining-v1.0.0';
+
+const PRECACHE_ASSETS = [
+  './',
+  './index.html',
+  './style.css',
+  './app.js',
+  './sheet_renderer.js',
+  './manifest.json',
+  './core/constants.js',
+  './core/rules.js',
+  './core/scene_parser.js',
+  './core/joint_detector.js',
+  './core/compiler.js',
+  './core/excel_exporter.js',
+  './vendor/three.module.js',
+  './vendor/three.core.js',
+  './vendor/OrbitControls.js',
+  './vendor/xlsx.full.min.js',
+  './samples/sample.scene',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS))
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      )
+    )
+  );
+  self.clients.claim();
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // Network-First: try fresh network response, update cache, fall back to cache offline
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+  );
+});

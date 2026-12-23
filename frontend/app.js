@@ -2465,3 +2465,10 @@ async function init() {
 init().catch((err) => {
   statusTextEl.textContent = `初始化失败: ${err.message}`;
 });
+
+// Register Service Worker for PWA install & offline usage
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
