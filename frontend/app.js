@@ -2429,6 +2429,22 @@ function exitAssemblyMode() {
   btnAssemblyMode.classList.remove('active');
 }
 
+function layoutTokenWrappedLines(measureCtx, items, maxWidth, sep = '  ·  ') {
+  const lines = [];
+  let cur = '';
+  for (const item of items) {
+    const candidate = cur ? `${cur}${sep}${item}` : item;
+    if (cur && measureCtx.measureText(candidate).width > maxWidth) {
+      lines.push(cur);
+      cur = item;
+    } else {
+      cur = candidate;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 function renderAssemblyCompositeCanvas() {
   if (!currentPayload) return null;
   const viewW = viewportEl.clientWidth;
@@ -2440,19 +2456,38 @@ function renderAssemblyCompositeCanvas() {
   const colCount = Math.min(6, Math.max(3, Math.floor((viewW - 48) / 150)));
   const colW = (viewW - 48) / colCount;
   const unitSuffix = asmUnit === 'mm' ? 'mm' : 'cm';
+  const summaryFont = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+  const summaryLineH = 21; // ~1.6 * 13px
+
+  // Pre-measure wrapped lines so footerH expands dynamically without clipping or overlap
+  const measureCanvas = document.createElement('canvas');
+  const mctx = measureCanvas.getContext('2d');
+  mctx.font = summaryFont;
+  const summaryPrefix = '材料汇总：';
+  const summaryPrefixW = mctx.measureText(summaryPrefix).width;
+  const summaryStartX = 24 + summaryPrefixW;
+  const summaryMaxW = Math.max(120, viewW - 24 - summaryStartX);
+
+  const singleSummaryItems = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
+  const singleSummaryLines = layoutTokenWrappedLines(mctx, singleSummaryItems, summaryMaxW);
 
   let footerH = 74;
   if (isMultiSpec) {
     const totalRows = specs.reduce((acc, sm) => {
       const n = list.filter((g) => g.spec === sm.spec).length;
-      return acc + Math.max(1, Math.ceil(n / colCount));
+      if (asmLabelMode === 'index') return acc + Math.max(1, Math.ceil(n / colCount));
+      const items = list
+        .filter((g) => g.spec === sm.spec)
+        .map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
+      const maxW = Math.max(120, viewW - 24 - 118);
+      return acc + Math.max(1, layoutTokenWrappedLines(mctx, items, maxW).length);
     }, 0);
-    footerH = 44 + specs.length * 22 + totalRows * 24 + 16;
+    footerH = 44 + 24 + totalRows * 22 + 16;
   } else if (asmLabelMode === 'index') {
     const rows = Math.max(1, Math.ceil(list.length / colCount));
-    footerH = 38 + rows * 25 + 14;
+    footerH = 44 + rows * 25 + 14;
   } else {
-    footerH = 68;
+    footerH = 44 + Math.max(1, singleSummaryLines.length) * summaryLineH + 16;
   }
 
   // Ensure clean frame right before compositing (no joint arrows, dots, screws, or axes)
@@ -2556,21 +2591,29 @@ function renderAssemblyCompositeCanvas() {
       ctx.fillStyle = '#334155';
       ctx.font = "700 12px 'Microsoft YaHei', 'SimHei', sans-serif";
       ctx.fillText(`${sm.prefix}组 (${sm.spec})：`, 24, fy);
-      let rowOffset = 0;
-      sGroups.forEach((g, idx) => {
-        const col = idx % colCount;
-        const row = Math.floor(idx / colCount);
-        rowOffset = Math.max(rowOffset, row);
-        const cx = 118 + col * ((viewW - 140) / colCount);
-        const cy = fy + row * 24;
-        ctx.fillStyle = g.color;
-        ctx.font = "700 12px 'Microsoft YaHei', 'SimHei', sans-serif";
-        const itemLabel = asmLabelMode === 'index'
-          ? `${g.badgeText} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`
-          : `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`;
-        ctx.fillText(itemLabel, cx, cy);
-      });
-      fy += (rowOffset + 1) * 24;
+      if (asmLabelMode === 'index') {
+        let rowOffset = 0;
+        sGroups.forEach((g, idx) => {
+          const col = idx % colCount;
+          const row = Math.floor(idx / colCount);
+          rowOffset = Math.max(rowOffset, row);
+          const cx = 118 + col * ((viewW - 140) / colCount);
+          const cy = fy + row * 22;
+          ctx.fillStyle = g.color;
+          ctx.font = "700 12px 'Microsoft YaHei', 'SimHei', sans-serif";
+          ctx.fillText(`${g.badgeText} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`, cx, cy);
+        });
+        fy += (rowOffset + 1) * 22;
+      } else {
+        ctx.font = summaryFont;
+        ctx.fillStyle = '#0f172a';
+        const items = sGroups.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
+        const lines = layoutTokenWrappedLines(ctx, items, Math.max(120, viewW - 24 - 118));
+        lines.forEach((line, lIdx) => {
+          ctx.fillText(line, 118, fy + lIdx * summaryLineH);
+        });
+        fy += Math.max(1, lines.length) * summaryLineH;
+      }
     }
   } else {
     // Single spec: clean classic layout with spec noted once
@@ -2591,10 +2634,12 @@ function renderAssemblyCompositeCanvas() {
         ctx.fillText(`${badge} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`, cx, cy);
       });
     } else {
-      const summaryText = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`).join('  ·  ');
       ctx.fillStyle = '#0f172a';
-      ctx.font = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
-      ctx.fillText(`下料汇总：${summaryText}`, 24, fy);
+      ctx.font = summaryFont;
+      ctx.fillText(summaryPrefix, 24, fy);
+      singleSummaryLines.forEach((line, lIdx) => {
+        ctx.fillText(line, summaryStartX, fy + lIdx * summaryLineH);
+      });
     }
   }
   ctx.restore();
