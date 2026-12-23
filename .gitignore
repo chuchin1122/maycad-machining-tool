@@ -11,5 +11,10 @@ tmp/
 # Protect customer drawings & project archives
 *.scene
 !frontend/samples/sample.scene
+!frontend/samples/sample-2020.scene
+!frontend/samples/sample-3030.scene
+!frontend/samples/sample-4040.scene
+!frontend/samples/sample-3030-3060-mix.scene
+!frontend/samples/sample-4040-4080-mix.scene
 *.project.json
 *.xlsx

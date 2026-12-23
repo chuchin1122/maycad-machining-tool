@@ -3034,8 +3034,15 @@ async function init() {
   customItems = normalizeExtraToCustom(bomExtrasConfig.extra_items || []);
   renderBrushButtons();
 
-  // Only expose the anonymized built-in sample (never customer .scene files)
-  cachedSamplesList = [{ filename: 'sample.scene', size_bytes: 17448 }];
+  // Built-in anonymized samples (never customer .scene files)
+  cachedSamplesList = [
+    { filename: 'sample.scene', size_bytes: 17448 },
+    { filename: 'sample-2020.scene', size_bytes: 9729 },
+    { filename: 'sample-3030.scene', size_bytes: 12603 },
+    { filename: 'sample-4040.scene', size_bytes: 11181 },
+    { filename: 'sample-3030-3060-mix.scene', size_bytes: 11180 },
+    { filename: 'sample-4040-4080-mix.scene', size_bytes: 12628 },
+  ];
   const recent = loadRecentFiles();
   renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:sample.scene');
   if (recent.length > 0 && recent[0].payload) {
