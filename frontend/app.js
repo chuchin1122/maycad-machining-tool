@@ -1046,11 +1046,12 @@ function rebuildJointAndAnnotationVisuals() {
     } else if (processKey === 'double_whistle_hole') {
       const srcP = getProfileById(j.src_profile_id);
       if (srcP) {
-        const pairStr = ann.whistle_face_pair || rulesConfig?.processes?.double_whistle_hole?.default_face_pair || 'A+C';
+        const pairStr = ann.whistle_face_pair || 'B+D';
         let faces = pairStr.split('+').map((s) => s.trim()).filter(Boolean);
-        const faceCount = Number(ann.whistle_face_count) === 1 ? 1 : 2;
+        const faceCount = Number(ann.whistle_face_count) === 2 ? 2 : 1;
         if (faceCount === 1 && faces.length === 2) {
-          const sideIdx = Number(ann.whistle_single_side) === 1 ? 1 : 0;
+          const defaultUpIdx = getFaceInfoOnProfile(srcP, faces[0]).normal.y >= 0 ? 0 : 1;
+          const sideIdx = ann.whistle_single_side !== undefined ? (Number(ann.whistle_single_side) === 1 ? 1 : 0) : defaultUpIdx;
           faces = [faces[sideIdx]];
         }
         const distEnd = rulesConfig?.profiles?.[srcP.profile_type]?.double_whistle_hole?.whistle_hole?.dist_from_end_mm
@@ -1310,11 +1311,29 @@ function applyProcessToJoints(jointIdList, processKey) {
     if (!processKey) {
       delete annotations[jid];
     } else if (processKey === 'double_whistle_hole') {
-      const existing = annotations[jid]?.whistle_face_pair;
-      annotations[jid] = {
-        process: processKey,
-        whistle_face_pair: existing || rulesConfig?.processes?.double_whistle_hole?.default_face_pair || 'A+C',
-      };
+      const prev = annotations[jid];
+      if (!prev || prev.process !== 'double_whistle_hole') {
+        // First click: default to 1-face whistle hole on narrow top (+Y) face
+        const jObj = currentPayload?.joints?.find((x) => x.joint_id === jid);
+        const srcP = jObj ? getProfileById(jObj.src_profile_id) : null;
+        const fiB = srcP ? getFaceInfoOnProfile(srcP, 'B') : null;
+        const topSideIdx = fiB && fiB.normal.y < 0 ? 1 : 0;
+        annotations[jid] = {
+          process: processKey,
+          whistle_face_pair: 'B+D',
+          whistle_face_count: 1,
+          whistle_single_side: topSideIdx,
+        };
+      } else if (Number(prev.whistle_face_count) !== 2) {
+        // Second click: upgrade 1-face -> 2-face (top + bottom)
+        annotations[jid] = {
+          ...prev,
+          whistle_face_count: 2,
+        };
+      } else {
+        // Third click: clear
+        delete annotations[jid];
+      }
     } else {
       annotations[jid] = { process: processKey };
     }
@@ -1379,8 +1398,8 @@ function renderInspector() {
     let whistleSwitchHtml = '';
     if (ids.some((id) => annotations[id]?.process === 'double_whistle_hole')) {
       const sampleAnn = annotations[ids.find((id) => annotations[id]?.process === 'double_whistle_hole')] || {};
-      const curPair = sampleAnn.whistle_face_pair === 'B+D' ? 'B+D' : 'A+C';
-      const curCount = Number(sampleAnn.whistle_face_count) === 1 ? 1 : 2;
+      const curPair = sampleAnn.whistle_face_pair === 'A+C' ? 'A+C' : 'B+D';
+      const curCount = Number(sampleAnn.whistle_face_count) === 2 ? 2 : 1;
       const curSide = Number(sampleAnn.whistle_single_side) === 1 ? 1 : 0;
       const pairFaces = curPair.split('+');
       const singleSideBtn = curCount === 1

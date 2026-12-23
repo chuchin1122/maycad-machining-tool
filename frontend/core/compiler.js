@@ -329,13 +329,13 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
         if (faceSelector === 'src_contact_end') {
           entry.end_features[srcEnd].push({ op_type: opType, params, source: joint.joint_id });
         } else if (faceSelector === 'src_pair_configurable') {
-          const pairStr = String(ann.whistle_face_pair || procDef.default_face_pair || 'A+C').toUpperCase();
+          const pairStr = String(ann.whistle_face_pair || 'B+D').toUpperCase();
           let faces = pairStr.split('+').map((s) => s.trim()).filter((f) => ['A', 'B', 'C', 'D'].includes(f));
           const fs = new Set(faces);
           const isAC = fs.size === 2 && fs.has('A') && fs.has('C');
           const isBD = fs.size === 2 && fs.has('B') && fs.has('D');
-          if (!isAC && !isBD) faces = ['A', 'C'];
-          const faceCount = Number(ann.whistle_face_count) === 1 ? 1 : 2;
+          if (!isAC && !isBD) faces = ['B', 'D'];
+          const faceCount = Number(ann.whistle_face_count) === 2 ? 2 : 1;
           if (faceCount === 1) {
             const sideIdx = Number(ann.whistle_single_side) === 1 ? 1 : 0;
             faces = [faces[sideIdx]];
@@ -389,7 +389,7 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
       const hname = String(hdef.name || hkey);
       let qty = parseInt(hdef.qty, 10) || 1;
       if (processKey === 'double_whistle_hole' && hkey === 'whistle_connector') {
-        qty = Number(ann.whistle_face_count) === 1 ? 1 : 2;
+        qty = Number(ann.whistle_face_count) === 2 ? 2 : 1;
       }
       const hspecCfg = srcRules[hkey] || dstRules[hkey] || {};
       const spec = String(hspecCfg.spec || '');
