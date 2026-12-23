@@ -548,13 +548,40 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
 
   const conflicts = detectConflicts(profileMachining, minSpacingMm);
 
-  // Whistle connector slot-alignment check: ensure contact sits on an actual dst face slot center
+  // Whistle connector slot-alignment & slot-parallel direction checks
   const SLOT_ALIGN_TOL_MM = 3.0;
   for (const joint of joints) {
     const ann = annotations[joint.joint_id];
     if (!ann || ann.process !== 'double_whistle_hole') continue;
+    const srcProfile = profilesById.get(String(joint.src_profile_id));
     const dstProfile = profilesById.get(String(joint.dst_profile_id));
     if (!dstProfile) continue;
+
+    // 1. Slot-parallel check: selected whistle face normal must be parallel to dst axis
+    if (srcProfile && Array.isArray(dstProfile.axis_y)) {
+      const pairStr = String(ann.whistle_face_pair || 'B+D').toUpperCase();
+      const firstFace = pairStr.startsWith('A') || pairStr.includes('A') ? 'A' : 'B';
+      const selNormal = firstFace === 'A' ? srcProfile.axis_x : srcProfile.axis_z;
+      const dstAxis = dstProfile.axis_y;
+      if (Array.isArray(selNormal) && selNormal.length === 3 && dstAxis.length === 3) {
+        const alignDot = Math.abs(
+          selNormal[0] * dstAxis[0] + selNormal[1] * dstAxis[1] + selNormal[2] * dstAxis[2]
+        );
+        if (alignDot < 0.5) {
+          conflicts.push({
+            type: 'slot_direction_mismatch',
+            severity: 'error',
+            profile_id: String(joint.dst_profile_id),
+            face: joint.dst_face,
+            offset_mm: round2(Number(joint.dst_offset_mm || 0)),
+            sources: [joint.joint_id],
+            message: `槽位不通：当前口哨孔面与目标型材 #${joint.dst_profile_id} 的槽方向不平行，螺丝无法紧固过去`,
+          });
+        }
+      }
+    }
+
+    // 2. Slot-center alignment check: contact must sit on an actual dst face slot center
     const centers = getFaceSlotCenters(dstProfile, joint.dst_face);
     const crossOff = Number(joint.dst_cross_offset_mm || 0);
     const minDev = Math.min(...centers.map((c) => Math.abs(crossOff - c)));

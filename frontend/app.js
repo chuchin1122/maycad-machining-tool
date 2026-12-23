@@ -1046,7 +1046,7 @@ function rebuildJointAndAnnotationVisuals() {
     } else if (processKey === 'double_whistle_hole') {
       const srcP = getProfileById(j.src_profile_id);
       if (srcP) {
-        const pairStr = ann.whistle_face_pair || 'B+D';
+        const pairStr = ann.whistle_face_pair || getValidWhistleFacePair(srcP, dstP);
         let faces = pairStr.split('+').map((s) => s.trim()).filter(Boolean);
         const isSquareSrc = Math.abs(Number(srcP.section_w) - Number(srcP.section_h)) <= 1.0;
         const faceCount = ann.whistle_face_count !== undefined
@@ -1313,6 +1313,20 @@ function refreshCompiled() {
   if (!sheetModalEl.classList.contains('hidden')) renderSheetPreview();
 }
 
+function getValidWhistleFacePair(srcProfile, dstProfile) {
+  if (!srcProfile || !dstProfile) return 'B+D';
+  const dstAxis = new THREE.Vector3(
+    dstProfile.end_xyz[0] - dstProfile.start_xyz[0],
+    dstProfile.end_xyz[1] - dstProfile.start_xyz[1],
+    dstProfile.end_xyz[2] - dstProfile.start_xyz[2]
+  ).normalize();
+  const fiA = getFaceInfoOnProfile(srcProfile, 'A');
+  const fiB = getFaceInfoOnProfile(srcProfile, 'B');
+  const scoreAC = Math.abs(fiA.normal.dot(dstAxis));
+  const scoreBD = Math.abs(fiB.normal.dot(dstAxis));
+  return scoreAC >= scoreBD ? 'A+C' : 'B+D';
+}
+
 function applyProcessToJoints(jointIdList, processKey) {
   if (!jointIdList.length) return;
   pushHistory();
@@ -1323,33 +1337,36 @@ function applyProcessToJoints(jointIdList, processKey) {
       const prev = annotations[jid];
       const jObj = currentPayload?.joints?.find((x) => x.joint_id === jid);
       const srcP = jObj ? getProfileById(jObj.src_profile_id) : null;
+      const dstP = jObj ? getProfileById(jObj.dst_profile_id) : null;
       const isSquare = srcP ? Math.abs(Number(srcP.section_w) - Number(srcP.section_h)) <= 1.0 : true;
 
       if (!prev || prev.process !== 'double_whistle_hole') {
+        const autoPair = getValidWhistleFacePair(srcP, dstP);
         if (isSquare) {
-          // Square single-slot profile (2020/3030/4040): default to 2-face double whistle
+          // Square single-slot profile (2020/3030/4040): default to 2-face double whistle on valid slot-parallel pair
           annotations[jid] = {
             process: processKey,
-            whistle_face_pair: 'B+D',
+            whistle_face_pair: autoPair,
             whistle_face_count: 2,
           };
         } else {
           // Rectangular multi-slot profile (2040/3060/4080): default to 1-face,
-          // upper slot -> top (+Y) face, lower slot -> bottom (-Y) face
-          const fiB = srcP ? getFaceInfoOnProfile(srcP, 'B') : null;
+          // positive/upper slot -> first face, negative/lower slot -> second face
+          const firstFace = autoPair.split('+')[0];
+          const fi0 = srcP ? getFaceInfoOnProfile(srcP, firstFace) : null;
           const relSlot = (srcP && jObj)
             ? new THREE.Vector3(...jObj.contact_point_xyz).sub(new THREE.Vector3(...srcP.start_xyz))
             : new THREE.Vector3();
-          const bOffset = fiB ? relSlot.dot(fiB.normal) : 0;
-          let singleSide = 0; // index 0 = 'B', index 1 = 'D'
-          if (Math.abs(bOffset) > 0.5) {
-            singleSide = bOffset >= 0 ? 0 : 1;
-          } else if (fiB) {
-            singleSide = fiB.normal.y >= 0 ? 0 : 1;
+          const slotOff = fi0 ? relSlot.dot(fi0.normal) : 0;
+          let singleSide = 0;
+          if (Math.abs(slotOff) > 0.5) {
+            singleSide = slotOff >= 0 ? 0 : 1;
+          } else if (fi0) {
+            singleSide = fi0.normal.y >= 0 ? 0 : 1;
           }
           annotations[jid] = {
             process: processKey,
-            whistle_face_pair: 'B+D',
+            whistle_face_pair: autoPair,
             whistle_face_count: 1,
             whistle_single_side: singleSide,
           };
