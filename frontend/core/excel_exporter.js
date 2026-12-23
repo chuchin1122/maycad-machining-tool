@@ -108,7 +108,13 @@ export function exportExcelWorkbook(compiled, boundsMm, baseName = 'cut_list') {
     const ef = grp.end_features || {};
     const sTap = (ef.start || []).length;
     const eTap = (ef.end || []).length;
-    const tapDesc = sTap && eTap ? '两头攻丝' : (sTap || eTap ? '单端攻丝' : '无');
+    const totalTap = sTap + eTap;
+    let tapDesc = '无';
+    if (sTap && eTap) {
+      tapDesc = totalTap === 2 ? '两头攻丝' : `两头攻丝(左×${sTap}/右×${eTap})`;
+    } else if (sTap || eTap) {
+      tapDesc = totalTap > 1 ? `单端攻丝(×${totalTap})` : '单端攻丝';
+    }
     const sideDesc = (grp.side_features || []).map((sf) => `${sf.face}面:${sf.op_type}@${sf.offset_mm}mm`).join('; ');
     machRows.push([
       grp.group_index,
@@ -121,7 +127,7 @@ export function exportExcelWorkbook(compiled, boundsMm, baseName = 'cut_list') {
     ]);
   }
   const wsMach = XLSX.utils.aoa_to_sheet(machRows);
-  wsMach['!cols'] = [{ wch: 8 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 60 }];
+  wsMach['!cols'] = [{ wch: 8 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 20 }, { wch: 60 }];
   XLSX.utils.book_append_sheet(wb, wsMach, '加工明细');
 
   XLSX.writeFile(wb, `${baseName}_开料加工单.xlsx`);

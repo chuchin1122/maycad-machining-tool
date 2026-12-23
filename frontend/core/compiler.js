@@ -123,8 +123,9 @@ function computeEndTapSignatureItems(list, flip, k) {
       if (flip) u = -u;
       const steps = k % 4;
       for (let i = 0; i < steps; i++) {
-        const nu = -v;
-        const nv = u;
+        // Matches ROT_Y90: +X (A) -> -Z (D), +Z (B) -> +X (A)
+        const nu = v;
+        const nv = -u;
         u = nu;
         v = nv;
       }
