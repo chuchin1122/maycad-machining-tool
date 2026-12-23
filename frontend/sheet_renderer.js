@@ -124,6 +124,7 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
   s += `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6" rx="1"/>`;
 
   // End tap arrows
+  const rightLabels = [];
   if (hasStartTap) {
     const ax1 = barX - 24;
     const ax2 = barX - 5;
@@ -139,23 +140,42 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     s += `<polygon points="${ax2},${ay} ${ax2 + 6},${ay - 4} ${ax2 + 6},${ay + 4}" fill="#1d4ed8"/>`;
   }
   if (hasStartTap && hasEndTap) {
-    s += `<text x="${barX + barW + 30}" y="${barY + 15}" font-size="10.5" fill="#1d4ed8">两头攻丝</text>`;
+    rightLabels.push({ text: '两头攻丝', color: '#1d4ed8', weight: '500', size: '10.5' });
   } else if (hasStartTap || hasEndTap) {
-    s += `<text x="${barX + barW + 30}" y="${barY + 15}" font-size="10.5" fill="#1d4ed8">单端攻丝</text>`;
+    rightLabels.push({ text: '单端攻丝', color: '#1d4ed8', weight: '500', size: '10.5' });
   }
 
-  // Paired whistle holes (⊗ on top & bottom edges at unique offsets)
+  // Whistle holes (⊗ on top/bottom edges; 1 hole -> top edge, >=2 holes at same offset -> paired top & bottom)
   if (whistleFeats.length > 0) {
-    const uniqueOffsets = [...new Set(whistleFeats.map((sf) => Number(sf.offset_mm)))].sort((a, b) => a - b);
-    for (const off of uniqueOffsets) {
+    const byOffset = new Map();
+    for (const sf of whistleFeats) {
+      const key = Number(sf.offset_mm).toFixed(1);
+      byOffset.set(key, (byOffset.get(key) || 0) + 1);
+    }
+    let hasPairedWhistle = false;
+    const sortedOffsets = [...byOffset.keys()].map(Number).sort((a, b) => a - b);
+    for (const off of sortedOffsets) {
+      const cnt = byOffset.get(off.toFixed(1)) || 1;
       const cx = mapX(off);
-      for (const cy of [barY - 9, barY + barH + 9]) {
+      const yList = cnt >= 2 ? [barY - 9, barY + barH + 9] : [barY - 9];
+      if (cnt >= 2) hasPairedWhistle = true;
+      for (const cy of yList) {
         s += `<circle cx="${cx}" cy="${cy}" r="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>`;
         s += `<line x1="${cx - 4}" y1="${cy - 4}" x2="${cx + 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
         s += `<line x1="${cx + 4}" y1="${cy - 4}" x2="${cx - 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
       }
     }
-    s += `<text x="${barX + barW + 30}" y="${barY + 15}" font-size="11" font-weight="600" fill="#15803d">正反口哨</text>`;
+    rightLabels.push({ text: hasPairedWhistle ? '正反口哨' : '单面口哨', color: '#15803d', weight: '600', size: '10.5' });
+  }
+
+  // Render right-side process labels stacked vertically around the bar centerline (never overlap)
+  if (rightLabels.length > 0) {
+    const midY = barY + barH / 2;
+    const lineH = 14;
+    rightLabels.forEach((lb, idx) => {
+      const y = midY + (idx - (rightLabels.length - 1) / 2) * lineH + 3.5;
+      s += `<text x="${barX + barW + 30}" y="${y}" font-size="${lb.size}" font-weight="${lb.weight}" fill="${lb.color}">${esc(lb.text)}</text>`;
+    });
   }
 
   // Main face countersunk holes (◎) + dimension leaders below bar
