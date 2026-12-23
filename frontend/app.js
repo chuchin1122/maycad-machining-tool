@@ -1233,15 +1233,29 @@ function kvRow(k, v) {
   return `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`;
 }
 
+function buildJointConflictMap(conflicts = compileResult?.conflicts || []) {
+  const map = new Map();
+  for (const c of conflicts) {
+    for (const src of c.sources || []) {
+      const key = String(src || '');
+      if (!key) continue;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(c);
+    }
+  }
+  return map;
+}
+
 function updateMobileDrawerMeta() {
   if (!mobileDrawerMetaEl) return;
   if (!currentPayload) {
     mobileDrawerMetaEl.textContent = '';
     return;
   }
-  const st = compileResult?.stats || { annotated_joints: 0, total_joints: currentPayload.summary?.total_joints || 0 };
+  const st = compileResult?.stats || { annotated_joints: 0, total_joints: currentPayload.summary?.total_joints || 0, conflict_count: 0 };
   const totalMeters = (currentPayload.model?.profiles || []).reduce((acc, p) => acc + Number(p.length_mm || 0), 0) / 1000.0;
-  mobileDrawerMetaEl.textContent = `${st.annotated_joints}/${st.total_joints} · ${totalMeters.toFixed(2)} m`;
+  const conflictPart = st.conflict_count > 0 ? ` · 冲突 ${st.conflict_count}` : '';
+  mobileDrawerMetaEl.textContent = `${st.annotated_joints}/${st.total_joints} · ${totalMeters.toFixed(2)} m${conflictPart}`;
 }
 
 function renderInspector() {
@@ -1282,16 +1296,23 @@ function renderInspector() {
         const mc = j.matched_source_connector;
         const srcP = getProfileById(j.src_profile_id);
         const dstP = getProfileById(j.dst_profile_id);
+        const jConflicts = buildJointConflictMap().get(j.joint_id) || [];
+        const jConflictsHtml = jConflicts.length
+          ? `<div class="kv-section"><div class="kv-title">冲突预警</div>${jConflicts
+              .map((c) => `<div class="conflict-item ${c.severity}">${c.message}</div>`)
+              .join('')}</div>`
+          : '';
         detailHtml = `
           <div class="kv-section">
             <div class="kv-title">节点详情</div>
             ${kvRow('ID', j.joint_id)}
+            ${j.slot_total > 1 ? kvRow('槽位', `孔 ${j.slot_index}/${j.slot_total}`) : ''}
             ${kvRow('源 (src)', `#${j.src_profile_id} (${srcP ? Math.round(srcP.length_mm) + 'mm ' : ''}${j.src_end})`)}
             ${kvRow('目标 (dst)', `#${j.dst_profile_id} (${dstP ? Math.round(dstP.length_mm) + 'mm ' : ''}面 ${j.dst_face})`)}
             ${kvRow('偏移 offset', `${j.dst_offset_mm.toFixed(2)} mm`)}
             ${kvRow('间隙 gap', `${j.gap_mm.toFixed(3)} mm`)}
             ${kvRow('源连接件', mc ? `<span class="tag tag-ok">${mc.connector_model}</span>` : '<span class="tag tag-warn">未命中</span>')}
-          </div>`;
+          </div>${jConflictsHtml}`;
       }
     }
 
@@ -1472,6 +1493,7 @@ function renderInspector() {
     : '';
 
   if (activeListTab === 'joints') {
+    const jointConflictMap = buildJointConflictMap(conflicts);
     const filtered = currentPayload.joints.filter((j) => !onlyUnannotated || !annotations[j.joint_id]?.process);
     const itemsHtml = filtered.length
       ? filtered
@@ -1481,11 +1503,16 @@ function renderInspector() {
             const srcP = getProfileById(j.src_profile_id);
             const dstP = getProfileById(j.dst_profile_id);
             const slotLabel = j.slot_total > 1 ? ` · 孔${j.slot_index}/${j.slot_total}` : '';
+            const jConflicts = jointConflictMap.get(j.joint_id) || [];
+            const conflictBadge = jConflicts.length
+              ? ` <span class="tag tag-conflict">⚠ 冲突</span>`
+              : '';
+            const titleAttr = jConflicts.length ? ` title="${jConflicts.map((c) => c.message).join('；').replace(/"/g, '&quot;')}"` : '';
             const yStr = `Y=${Math.round(j.contact_point_xyz[1])}`;
-            return `<div class="list-item" data-pick-joint="${j.joint_id}">
+            return `<div class="list-item${jConflicts.length ? ' list-item-conflict' : ''}" data-pick-joint="${j.joint_id}"${titleAttr}>
               <div class="list-item-main">
                 <span class="color-dot" style="background:${color}"></span>
-                <span class="list-item-title">#${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}/${j.dst_face})${slotLabel}</span>
+                <span class="list-item-title">#${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}/${j.dst_face})${slotLabel}${conflictBadge}</span>
               </div>
               <span class="list-item-meta">${yStr}</span>
             </div>`;
@@ -1780,7 +1807,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       const proc = annotations[j.joint_id]?.process;
       const slotTag = j.slot_total > 1 ? ` [孔${j.slot_index}/${j.slot_total}]` : '';
       const occTag = occludedJointIds.has(j.joint_id) ? ' [内嵌/汇合位]' : '';
-      hoverTooltipEl.textContent = `${j.joint_id}: #${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}mm) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}mm 面${j.dst_face} @ ${j.dst_offset_mm.toFixed(1)}mm)${slotTag} [${proc ? getProcessLabel(proc) : '未标注'}]${occTag}`;
+      const jConflicts = buildJointConflictMap().get(j.joint_id) || [];
+      const conflictTag = jConflicts.length ? ` | ⚠ ${jConflicts[0].message}` : '';
+      hoverTooltipEl.textContent = `${j.joint_id}: #${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}mm) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}mm 面${j.dst_face} @ ${j.dst_offset_mm.toFixed(1)}mm)${slotTag} [${proc ? getProcessLabel(proc) : '未标注'}]${occTag}${conflictTag}`;
     } else {
       const p = hit.userData.data;
       hoverTooltipEl.textContent = `型材 #${p.id}: ${p.profile_type} (${p.length_mm.toFixed(0)}mm)`;

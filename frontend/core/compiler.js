@@ -203,22 +203,26 @@ function detectConflicts(profileMachining, minSpacingMm) {
       }
     }
 
-    // Orthogonal overlap ONLY when BOTH features are countersunk_through
+    // Orthogonal collision ONLY when BOTH features are countersunk_through (two long screws crossing)
+    const minDim = Math.min(Number(pdata.section_w || 40), Number(pdata.section_h || 40));
+    const orthoClearanceMm = Math.max(minSpacingMm, Math.max(8, minDim * 0.4));
     const acThrough = sideFeats.filter((sf) => sf.op_type === 'countersunk_through' && sf.through_to_face && ORTHOGONAL_GROUP[sf.face] === 'AC');
     const bdThrough = sideFeats.filter((sf) => sf.op_type === 'countersunk_through' && sf.through_to_face && ORTHOGONAL_GROUP[sf.face] === 'BD');
     for (const a of acThrough) {
       for (const b of bdThrough) {
         const dist = Math.abs(a.offset_mm - b.offset_mm);
-        if (dist < minSpacingMm) {
+        if (dist < orthoClearanceMm) {
+          const srcA = String(a.source || '');
+          const srcB = String(b.source || '');
           conflicts.push({
             type: 'orthogonal_overlap',
-            severity: 'warning',
+            severity: 'error',
             profile_id: pid,
             face: `${a.face}/${b.face}`,
             offset_mm: round2(a.offset_mm),
             spacing_mm: round2(dist),
-            sources: [a.source, b.source],
-            message: `型材 #${pid} 正交贯穿孔干涉预警: 面 ${a.face} (${a.offset_mm.toFixed(2)}mm) 与面 ${b.face} (${b.offset_mm.toFixed(2)}mm) 间距 ${dist.toFixed(2)}mm < ${minSpacingMm.toFixed(1)}mm`,
+            sources: [srcA, srcB],
+            message: `型材 #${pid} 正交穿孔冲突：与 #${srcB} / #${srcA} 节点在同一高度交叉 (面 ${a.face} ${a.offset_mm.toFixed(1)}mm 与面 ${b.face} ${b.offset_mm.toFixed(1)}mm，间距 ${dist.toFixed(1)}mm < ${orthoClearanceMm.toFixed(1)}mm)`,
           });
         }
       }
