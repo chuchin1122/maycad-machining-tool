@@ -480,6 +480,66 @@ function clearGroup(group) {
   }
 }
 
+function getBaseModule(w, h) {
+  const rawBase = Math.min(w, h);
+  for (const std of [20, 30, 40]) {
+    if (Math.abs(rawBase - std) <= 1.0) return std;
+  }
+  for (const std of [40, 30, 20]) {
+    if (rawBase >= std * 2 - 1.0 && Math.abs(rawBase / std - Math.round(rawBase / std)) <= 0.05) {
+      return std;
+    }
+  }
+  return rawBase;
+}
+
+function buildSlotStripsGroup(w, len, h) {
+  const group = new THREE.Group();
+  group.userData = { isSlotStrips: true };
+  const base = getBaseModule(w, h);
+  const slotW = Math.max(2.4, base * 0.22);
+  const countW = Math.max(1, Math.round(w / base));
+  const countH = Math.max(1, Math.round(h / base));
+  const eps = 0.12; // Slight outward offset prevents z-fighting
+
+  const stripMat = new THREE.MeshBasicMaterial({
+    color: 0x3f4652,
+    transparent: true,
+    opacity: xrayEnabled ? 0.22 : 0.92,
+    depthWrite: !xrayEnabled,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  // +X / -X faces (width = h along Z, countH strips)
+  const geomX = new THREE.PlaneGeometry(slotW, Math.max(1, len - 0.4));
+  for (const sign of [1, -1]) {
+    for (let i = 0; i < countH; i++) {
+      const zOff = ((i + 0.5) / countH - 0.5) * h;
+      const m = new THREE.Mesh(geomX, stripMat);
+      m.position.set(sign * (w / 2 + eps), 0, zOff);
+      m.rotation.y = sign > 0 ? Math.PI / 2 : -Math.PI / 2;
+      group.add(m);
+    }
+  }
+
+  // +Z / -Z faces (width = w along X, countW strips)
+  const geomZ = new THREE.PlaneGeometry(slotW, Math.max(1, len - 0.4));
+  for (const sign of [1, -1]) {
+    for (let i = 0; i < countW; i++) {
+      const xOff = ((i + 0.5) / countW - 0.5) * w;
+      const m = new THREE.Mesh(geomZ, stripMat);
+      m.position.set(xOff, 0, sign * (h / 2 + eps));
+      if (sign < 0) m.rotation.y = Math.PI;
+      group.add(m);
+    }
+  }
+
+  return group;
+}
+
 function makeSlotLinesGeometry(w, len, h) {
   const hx = w / 2 + 0.6;
   const hz = h / 2 + 0.6;
@@ -978,10 +1038,17 @@ function rebuildJointAndAnnotationVisuals() {
         const off = j.src_end === 'start' ? distEnd : srcP.length_mm - distEnd;
         const ringColor = isSel ? 0xfacc15 : isHov ? 0x86efac : 0x22c55e;
         const wScale = profileVisualScale(srcP);
+        const relSlot = new THREE.Vector3(...j.contact_point_xyz).sub(new THREE.Vector3(...srcP.start_xyz));
         const ringCenters = [];
         for (const f of faces) {
           const fi = getFaceInfoOnProfile(srcP, f.trim());
-          const pos = fi.start.clone().addScaledVector(fi.ay, off).addScaledVector(fi.normal, fi.halfDist + 3.0);
+          const crossAxis = fi.normal.clone().cross(fi.ay).normalize();
+          const slotShift = relSlot.dot(crossAxis);
+          const pos = fi.start
+            .clone()
+            .addScaledVector(fi.ay, off)
+            .addScaledVector(crossAxis, slotShift)
+            .addScaledVector(fi.normal, fi.halfDist + 3.0);
           ringCenters.push(pos);
           const { group, pickables } = buildWhistleMarkerAssembly(pos, fi.normal, ringColor, isSel || isHov, j, wScale);
           annotationsGroup.add(group);
@@ -1060,12 +1127,7 @@ function buildSceneFromPayload(payload, resetCamera = true) {
         new THREE.LineBasicMaterial({ color: COLORS.edgeDefault, transparent: true, opacity: xrayEnabled ? 0.55 : 0.95 })
       )
     );
-    mesh.add(
-      new THREE.LineSegments(
-        makeSlotLinesGeometry(p.section_w, p.length_mm, p.section_h),
-        new THREE.LineBasicMaterial({ color: COLORS.slotLine, transparent: true, opacity: xrayEnabled ? 0.3 : 0.6 })
-      )
-    );
+    mesh.add(buildSlotStripsGroup(p.section_w, p.length_mm, p.section_h));
 
     const cx = (p.start_xyz[0] + p.end_xyz[0]) / 2;
     const cy = (p.start_xyz[1] + p.end_xyz[1]) / 2;
@@ -1158,7 +1220,17 @@ function updateProfileMaterials() {
     m.material.depthWrite = !xrayEnabled;
     m.material.needsUpdate = true;
     m.children.forEach((child, idx) => {
-      if (child.material) {
+      if (child.userData?.isSlotStrips) {
+        const seenMats = new Set();
+        child.children.forEach((strip) => {
+          if (strip.material && !seenMats.has(strip.material)) {
+            seenMats.add(strip.material);
+            strip.material.transparent = true;
+            strip.material.opacity = xrayEnabled ? 0.22 : 0.92;
+            strip.material.depthWrite = !xrayEnabled;
+          }
+        });
+      } else if (child.material) {
         child.material.transparent = true;
         child.material.opacity = xrayEnabled ? (idx === 0 ? 0.55 : 0.3) : (idx === 0 ? 0.95 : 0.6);
       }

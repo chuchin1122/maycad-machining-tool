@@ -5,6 +5,33 @@
 export const OPPOSITE_FACE = { A: 'C', C: 'A', B: 'D', D: 'B' };
 const ORTHOGONAL_GROUP = { A: 'AC', C: 'AC', B: 'BD', D: 'BD' };
 
+function getBaseModule(sectionW, sectionH) {
+  const rawBase = Math.min(sectionW, sectionH);
+  for (const std of [20, 30, 40]) {
+    if (Math.abs(rawBase - std) <= 1.0) return std;
+  }
+  for (const std of [40, 30, 20]) {
+    if (rawBase >= std * 2 - 1.0 && Math.abs(rawBase / std - Math.round(rawBase / std)) <= 0.05) {
+      return std;
+    }
+  }
+  return rawBase;
+}
+
+function getFaceSlotCenters(dstProfile, dstFace) {
+  const w = Number(dstProfile?.section_w || 0);
+  const h = Number(dstProfile?.section_h || 0);
+  const crossDim = (dstFace === 'A' || dstFace === 'C') ? h : w;
+  const base = getBaseModule(w, h);
+  if (base <= 0 || crossDim <= 0) return [0];
+  const count = Math.max(1, Math.round(crossDim / base));
+  const centers = [];
+  for (let i = 0; i < count; i++) {
+    centers.push(((i + 0.5) / count - 0.5) * crossDim);
+  }
+  return centers;
+}
+
 const ROT_Y90 = {
   A: ['D', 1.0],
   D: ['C', -1.0],
@@ -512,6 +539,30 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
     }));
 
   const conflicts = detectConflicts(profileMachining, minSpacingMm);
+
+  // Whistle connector slot-alignment check: ensure contact sits on an actual dst face slot center
+  const SLOT_ALIGN_TOL_MM = 3.0;
+  for (const joint of joints) {
+    const ann = annotations[joint.joint_id];
+    if (!ann || ann.process !== 'double_whistle_hole') continue;
+    const dstProfile = profilesById.get(String(joint.dst_profile_id));
+    if (!dstProfile) continue;
+    const centers = getFaceSlotCenters(dstProfile, joint.dst_face);
+    const crossOff = Number(joint.dst_cross_offset_mm || 0);
+    const minDev = Math.min(...centers.map((c) => Math.abs(crossOff - c)));
+    if (minDev > SLOT_ALIGN_TOL_MM) {
+      conflicts.push({
+        type: 'slot_misaligned',
+        severity: 'error',
+        profile_id: String(joint.dst_profile_id),
+        face: joint.dst_face,
+        offset_mm: round2(Number(joint.dst_offset_mm || 0)),
+        deviation_mm: round2(minDev),
+        sources: [joint.joint_id],
+        message: `槽位未对齐：目标型材 #${joint.dst_profile_id} 该面无对应槽位（偏离槽心 ${minDev.toFixed(1)}mm），无法安装口哨连接件`,
+      });
+    }
+  }
 
   return {
     rules_version: rules.rules_version || '',
