@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.8</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.9</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -63,6 +63,16 @@
       <div id="statusText" class="status-text">就绪</div>
     </header>
 
+    <!-- Mobile minimalist top bar (<= 768px only) -->
+    <header class="mobile-topbar" id="mobileTopbar">
+      <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
+      <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
+        <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
+        <span class="badge mobile-badge">v1.0.9</span>
+      </button>
+      <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
+    </header>
+
     <!-- Persistent brush mode bar -->
     <nav class="brush-bar" id="brushBar">
       <span class="brush-label">标注画笔：</span>
@@ -98,6 +108,11 @@
         </div>
         <div id="dropOverlay" class="drop-overlay hidden">松开以上传 .scene 文件</div>
         <div id="hoverTooltip" class="hover-tooltip hidden"></div>
+        <button id="btnMobileBrushFab" class="mobile-brush-fab" type="button" aria-label="切换标注画笔">
+          <span id="mobileBrushDot" class="mobile-brush-dot"></span>
+          <span id="mobileBrushText">画笔：查看</span>
+          <span class="mobile-brush-caret">▾</span>
+        </button>
         <div class="hint-bar">
           <span class="hint-desktop">右键拖拽: 旋转 · 滚轮: 缩放 · 左键: 选中/标注 · 中键: 平移 · Shift+左键: 多选 · Ctrl+Z 撤销</span>
           <span class="hint-mobile">单指旋转 · 双指缩放/平移</span>
@@ -169,6 +184,80 @@
       <div class="assembly-preview-host">
         <img id="assemblyPreviewImg" alt="尺寸标识图预览" />
       </div>
+    </div>
+  </div>
+
+  <!-- Mobile Tool & Project Bottom Sheet -->
+  <div id="mobileMenuSheet" class="sheet-overlay hidden">
+    <div class="sheet-panel">
+      <div class="sheet-header">
+        <span>工具与工程</span>
+        <button class="btn-link" data-close-sheet="mobileMenuSheet" type="button">关闭</button>
+      </div>
+      <div class="sheet-body">
+        <div class="sheet-group-title">文件与工程</div>
+        <div class="sheet-grid">
+          <button id="mBtnOpenScene" class="sheet-action-btn sheet-action-accent" type="button">打开 .scene</button>
+          <button id="mBtnRecentFiles" class="sheet-action-btn" type="button">最近打开文件</button>
+          <button id="mBtnExportProject" class="sheet-action-btn" type="button">保存工程</button>
+          <button id="mBtnOpenProject" class="sheet-action-btn" type="button">打开工程</button>
+        </div>
+        <div class="sheet-group-title">视图与操作</div>
+        <div class="sheet-grid">
+          <button id="mBtnResetView" class="sheet-action-btn" type="button">重置视角</button>
+          <button id="mBtnToggleXray" class="sheet-action-btn" type="button">半透明: 关</button>
+          <button id="mBtnToggleJoints" class="sheet-action-btn" type="button">节点: 显示</button>
+          <button id="mBtnUndo" class="sheet-action-btn" type="button">撤销</button>
+          <button id="mBtnRedo" class="sheet-action-btn" type="button">重做</button>
+        </div>
+        <div class="sheet-group-title">出图与订单</div>
+        <div class="sheet-grid">
+          <button id="mBtnSheetModal" class="sheet-action-btn sheet-action-primary" type="button">开料加工单</button>
+          <button id="mBtnAssemblyMode" class="sheet-action-btn" type="button">尺寸标识图</button>
+          <button id="mBtnBomModal" class="sheet-action-btn" type="button">订单与配件</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Quick Export Sheet -->
+  <div id="mobileExportSheet" class="sheet-overlay hidden">
+    <div class="sheet-panel">
+      <div class="sheet-header">
+        <span>出图与订单</span>
+        <button class="btn-link" data-close-sheet="mobileExportSheet" type="button">关闭</button>
+      </div>
+      <div class="sheet-body">
+        <div class="sheet-list">
+          <button id="mQuickSheet" class="sheet-list-btn sheet-action-primary" type="button">开料加工单</button>
+          <button id="mQuickAssembly" class="sheet-list-btn" type="button">尺寸标识图</button>
+          <button id="mQuickBom" class="sheet-list-btn" type="button">订单与配件</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Brush Picker Sheet -->
+  <div id="mobileBrushSheet" class="sheet-overlay hidden">
+    <div class="sheet-panel">
+      <div class="sheet-header">
+        <span>选择标注画笔</span>
+        <button class="btn-link" data-close-sheet="mobileBrushSheet" type="button">关闭</button>
+      </div>
+      <div class="sheet-body">
+        <div id="mobileBrushList" class="sheet-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Recent Files Sheet (fixed, never clipped) -->
+  <div id="recentFilesModal" class="sheet-overlay hidden">
+    <div class="sheet-panel sheet-panel-tall">
+      <div class="sheet-header">
+        <span>最近打开与内置样本</span>
+        <button class="btn-link" data-close-sheet="recentFilesModal" type="button">关闭</button>
+      </div>
+      <div id="recentFilesModalBody" class="sheet-body sheet-body-scroll"></div>
     </div>
   </div>
 

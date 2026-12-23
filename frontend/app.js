@@ -63,6 +63,36 @@ const brushBarEl = document.getElementById('brushBar');
 const processBrushSlotsEl = document.getElementById('processBrushSlots');
 const brushHintEl = document.getElementById('brushHint');
 
+// Mobile UI refs
+const btnMobileMenu = document.getElementById('btnMobileMenu');
+const mobileFileTitleBtn = document.getElementById('mobileFileTitleBtn');
+const mobileFileTitleEl = document.getElementById('mobileFileTitle');
+const btnMobileExportMenu = document.getElementById('btnMobileExportMenu');
+const btnMobileBrushFab = document.getElementById('btnMobileBrushFab');
+const mobileBrushDotEl = document.getElementById('mobileBrushDot');
+const mobileBrushTextEl = document.getElementById('mobileBrushText');
+const mobileBrushListEl = document.getElementById('mobileBrushList');
+const mobileMenuSheetEl = document.getElementById('mobileMenuSheet');
+const mobileExportSheetEl = document.getElementById('mobileExportSheet');
+const mobileBrushSheetEl = document.getElementById('mobileBrushSheet');
+const recentFilesModalEl = document.getElementById('recentFilesModal');
+const recentFilesModalBodyEl = document.getElementById('recentFilesModalBody');
+const mBtnOpenScene = document.getElementById('mBtnOpenScene');
+const mBtnRecentFiles = document.getElementById('mBtnRecentFiles');
+const mBtnExportProject = document.getElementById('mBtnExportProject');
+const mBtnOpenProject = document.getElementById('mBtnOpenProject');
+const mBtnResetView = document.getElementById('mBtnResetView');
+const mBtnToggleXray = document.getElementById('mBtnToggleXray');
+const mBtnToggleJoints = document.getElementById('mBtnToggleJoints');
+const mBtnUndo = document.getElementById('mBtnUndo');
+const mBtnRedo = document.getElementById('mBtnRedo');
+const mBtnSheetModal = document.getElementById('mBtnSheetModal');
+const mBtnAssemblyMode = document.getElementById('mBtnAssemblyMode');
+const mBtnBomModal = document.getElementById('mBtnBomModal');
+const mQuickSheet = document.getElementById('mQuickSheet');
+const mQuickAssembly = document.getElementById('mQuickAssembly');
+const mQuickBom = document.getElementById('mQuickBom');
+
 // Three.js scene (Y-up, mm)
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xedf1f6);
@@ -340,6 +370,8 @@ function restoreSnapshot(snapStr) {
 function updateUndoButtons() {
   btnUndo.disabled = undoStack.length === 0;
   btnRedo.disabled = redoStack.length === 0;
+  if (mBtnUndo) mBtnUndo.disabled = undoStack.length === 0;
+  if (mBtnRedo) mBtnRedo.disabled = redoStack.length === 0;
 }
 
 function updateToggleButtons() {
@@ -347,6 +379,27 @@ function updateToggleButtons() {
   btnToggleXray.textContent = xrayEnabled ? '半透明: 开' : '半透明: 关';
   btnToggleJoints.classList.toggle('active', jointsVisible);
   btnToggleJoints.textContent = jointsVisible ? '节点: 显示' : '节点: 隐藏';
+  if (mBtnToggleXray) {
+    mBtnToggleXray.classList.toggle('active', xrayEnabled);
+    mBtnToggleXray.textContent = xrayEnabled ? '半透明: 开' : '半透明: 关';
+  }
+  if (mBtnToggleJoints) {
+    mBtnToggleJoints.classList.toggle('active', jointsVisible);
+    mBtnToggleJoints.textContent = jointsVisible ? '节点: 显示' : '节点: 隐藏';
+  }
+}
+
+function getMobileBrushShortLabel(brush) {
+  if (brush === 'inspect') return '查看';
+  if (brush === 'erase') return '清除';
+  const lbl = getProcessLabel(brush) || brush;
+  return lbl.split('+')[0].slice(0, 6);
+}
+
+function getMobileBrushDotColor(brush) {
+  if (brush === 'inspect') return '#60a5fa';
+  if (brush === 'erase') return '#f87171';
+  return rulesConfig?.processes?.[brush]?.color || '#60a5fa';
 }
 
 function setActiveBrush(brush) {
@@ -354,6 +407,17 @@ function setActiveBrush(brush) {
   brushBarEl.querySelectorAll('.brush-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.brush === brush);
   });
+  if (mobileBrushListEl) {
+    mobileBrushListEl.querySelectorAll('.sheet-list-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.brush === brush);
+    });
+  }
+  if (mobileBrushTextEl) {
+    mobileBrushTextEl.textContent = `画笔：${getMobileBrushShortLabel(brush)}`;
+  }
+  if (mobileBrushDotEl) {
+    mobileBrushDotEl.style.background = getMobileBrushDotColor(brush);
+  }
   if (brush === 'inspect') {
     brushHintEl.textContent = '查看模式：点击节点或型材查看详情，或切换工艺画笔连续点击标注';
   } else if (brush === 'erase') {
@@ -376,6 +440,31 @@ function renderBrushButtons() {
   brushBarEl.querySelectorAll('[data-brush="inspect"], [data-brush="erase"]').forEach((btn) => {
     btn.addEventListener('click', () => setActiveBrush(btn.dataset.brush));
   });
+
+  if (mobileBrushListEl) {
+    mobileBrushListEl.innerHTML = '';
+    const items = [
+      { key: 'inspect', label: '查看 / 选择', color: '#60a5fa' },
+      ...Object.entries(rulesConfig?.processes || {}).map(([key, def]) => ({
+        key,
+        label: def.label,
+        color: def.color,
+      })),
+      { key: 'erase', label: '清除标注', color: '#f87171' },
+    ];
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `sheet-list-btn${activeBrush === item.key ? ' active' : ''}`;
+      btn.dataset.brush = item.key;
+      btn.innerHTML = `<span class="color-dot" style="background:${item.color};margin-right:0"></span><span>${item.label}</span>`;
+      btn.addEventListener('click', () => {
+        setActiveBrush(item.key);
+        closeSheet(mobileBrushSheetEl);
+      });
+      mobileBrushListEl.appendChild(btn);
+    }
+  }
 }
 
 function clearGroup(group) {
@@ -1855,10 +1944,10 @@ function closeRecentDropdown() {
   recentDropdownMenuEl.classList.add('hidden');
 }
 
-function renderFileDropdown(selectedValue = currentDropdownValue) {
-  currentDropdownValue = selectedValue || '';
+function populateRecentFilesContainer(containerEl, onClose, selectedValue = currentDropdownValue) {
+  if (!containerEl) return;
   const recent = loadRecentFiles();
-  recentDropdownMenuEl.innerHTML = '';
+  containerEl.innerHTML = '';
 
   // Group 1: Recent opened files (editable: single delete & clear all)
   const recentHead = document.createElement('div');
@@ -1876,13 +1965,13 @@ function renderFileDropdown(selectedValue = currentDropdownValue) {
     });
     recentHead.appendChild(clearBtn);
   }
-  recentDropdownMenuEl.appendChild(recentHead);
+  containerEl.appendChild(recentHead);
 
   if (recent.length === 0) {
     const emptyEl = document.createElement('div');
     emptyEl.className = 'dd-empty';
     emptyEl.textContent = '暂无最近打开记录';
-    recentDropdownMenuEl.appendChild(emptyEl);
+    containerEl.appendChild(emptyEl);
   } else {
     recent.forEach((it, idx) => {
       const val = `recent:${idx}`;
@@ -1917,13 +2006,13 @@ function renderFileDropdown(selectedValue = currentDropdownValue) {
       row.appendChild(delBtn);
 
       row.addEventListener('click', () => {
-        closeRecentDropdown();
+        if (onClose) onClose();
         if (it.payload) {
           applyLoadedModel(it.payload, it.filename);
           renderFileDropdown(val);
         }
       });
-      recentDropdownMenuEl.appendChild(row);
+      containerEl.appendChild(row);
     });
   }
 
@@ -1932,7 +2021,7 @@ function renderFileDropdown(selectedValue = currentDropdownValue) {
     const sampleHead = document.createElement('div');
     sampleHead.className = 'dd-group-head';
     sampleHead.textContent = '内置样本';
-    recentDropdownMenuEl.appendChild(sampleHead);
+    containerEl.appendChild(sampleHead);
 
     for (const s of cachedSamplesList) {
       const val = `sample:${s.filename}`;
@@ -1940,26 +2029,34 @@ function renderFileDropdown(selectedValue = currentDropdownValue) {
       row.className = `dd-item${selectedValue === val ? ' active' : ''}`;
       row.innerHTML = `<span class="dd-item-name">${s.filename}</span><span class="dd-item-size">${(s.size_bytes / 1024).toFixed(1)} KB</span>`;
       row.addEventListener('click', () => {
-        closeRecentDropdown();
+        if (onClose) onClose();
         renderFileDropdown(val);
         loadSample(s.filename);
       });
-      recentDropdownMenuEl.appendChild(row);
+      containerEl.appendChild(row);
     }
   }
+}
 
-  // Update trigger label
+function renderFileDropdown(selectedValue = currentDropdownValue) {
+  currentDropdownValue = selectedValue || '';
+  const recent = loadRecentFiles();
+  populateRecentFilesContainer(recentDropdownMenuEl, closeRecentDropdown, currentDropdownValue);
+  populateRecentFilesContainer(recentFilesModalBodyEl, () => closeSheet(recentFilesModalEl), currentDropdownValue);
+
+  // Update trigger labels (desktop + mobile topbar)
   const activeName = currentPayload?.summary?.source_file;
+  let labelText = '选择文件...';
   if (activeName) {
-    recentDropdownLabelEl.textContent = activeName;
+    labelText = activeName;
   } else if (selectedValue?.startsWith('recent:')) {
     const idx = parseInt(selectedValue.slice(7), 10);
-    recentDropdownLabelEl.textContent = recent[idx]?.filename || '选择文件...';
+    labelText = recent[idx]?.filename || '选择文件...';
   } else if (selectedValue?.startsWith('sample:')) {
-    recentDropdownLabelEl.textContent = selectedValue.slice(7);
-  } else {
-    recentDropdownLabelEl.textContent = '选择文件...';
+    labelText = selectedValue.slice(7);
   }
+  recentDropdownLabelEl.textContent = labelText;
+  if (mobileFileTitleEl) mobileFileTitleEl.textContent = labelText === '选择文件...' ? '未加载文件' : labelText;
 }
 
 recentDropdownBtnEl.addEventListener('click', (e) => {
@@ -2051,7 +2148,10 @@ function applyLoadedModel(payload, filename = '') {
   const label = filename || payload.summary?.source_file || '';
   showStatusOk(`已加载 ${label}`);
   buildSceneFromPayload(payload, true);
-  if (label) recentDropdownLabelEl.textContent = label;
+  if (label) {
+    recentDropdownLabelEl.textContent = label;
+    if (mobileFileTitleEl) mobileFileTitleEl.textContent = label;
+  }
   return true;
 }
 
@@ -2468,6 +2568,7 @@ function enterAssemblyMode() {
   assemblyBarEl.classList.remove('hidden');
   assemblyLabelCanvas.classList.remove('hidden');
   btnAssemblyMode.classList.add('active');
+  if (btnMobileBrushFab) btnMobileBrushFab.classList.add('hidden');
   resize();
   renderAssemblyOverlay();
 }
@@ -2491,6 +2592,7 @@ function exitAssemblyMode() {
   assemblyBarEl.classList.add('hidden');
   assemblyLabelCanvas.classList.add('hidden');
   btnAssemblyMode.classList.remove('active');
+  if (btnMobileBrushFab) btnMobileBrushFab.classList.remove('hidden');
 }
 
 function layoutTokenWrappedLines(measureCtx, items, maxWidth, sep = '  ·  ') {
@@ -2511,16 +2613,21 @@ function layoutTokenWrappedLines(measureCtx, items, maxWidth, sep = '  ·  ') {
 
 function renderAssemblyCompositeCanvas() {
   if (!currentPayload) return null;
-  const viewW = viewportEl.clientWidth;
-  const viewH = viewportEl.clientHeight;
+  const viewW = Math.max(1, viewportEl.clientWidth);
+  const viewH = Math.max(1, viewportEl.clientHeight);
+
+  // Decouple export sheet size from narrow mobile viewports so headers & legends never clip
+  const canvasW = Math.max(1200, viewW);
+  const frameH = viewW < 1200 ? Math.round(canvasW * 0.5625) : viewH;
   const scale = 2;
   const headerH = 74;
   const { list, specs, isMultiSpec } = getAssemblyGroups();
 
-  const colCount = Math.min(6, Math.max(3, Math.floor((viewW - 48) / 150)));
-  const colW = (viewW - 48) / colCount;
+  const colCount = Math.min(6, Math.max(3, Math.floor((canvasW - 48) / 150)));
+  const colW = (canvasW - 48) / colCount;
   const unitSuffix = asmUnit === 'mm' ? 'mm' : 'cm';
   const summaryFont = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+  const specDescFont = "600 12px 'Microsoft YaHei', 'SimHei', sans-serif";
   const summaryLineH = 21; // ~1.6 * 13px
 
   // Pre-measure wrapped lines so footerH expands dynamically without clipping or overlap
@@ -2530,23 +2637,45 @@ function renderAssemblyCompositeCanvas() {
   const summaryPrefix = '材料汇总：';
   const summaryPrefixW = mctx.measureText(summaryPrefix).width;
   const summaryStartX = 24 + summaryPrefixW;
-  const summaryMaxW = Math.max(120, viewW - 24 - summaryStartX);
+  const summaryMaxW = Math.max(160, canvasW - 24 - summaryStartX);
 
   const singleSummaryItems = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
   const singleSummaryLines = layoutTokenWrappedLines(mctx, singleSummaryItems, summaryMaxW);
 
+  // Pre-measure multi-spec swatch rows so they wrap cleanly inside canvasW
+  const specRows = [];
+  if (isMultiSpec) {
+    mctx.font = specDescFont;
+    let curRow = [];
+    let sx = 118;
+    for (const sm of specs) {
+      const desc = `${sm.prefix}组 ${sm.spec}（${sm.style.label}，共${sm.totalCount}根）`;
+      const itemW = 28 + mctx.measureText(desc).width + 28;
+      if (curRow.length > 0 && sx + itemW > canvasW - 24) {
+        specRows.push(curRow);
+        curRow = [];
+        sx = 118;
+      }
+      curRow.push({ sm, desc, x: sx, itemW });
+      sx += itemW;
+    }
+    if (curRow.length > 0) specRows.push(curRow);
+  }
+
   let footerH = 74;
   if (isMultiSpec) {
+    const specRowH = Math.max(1, specRows.length) * 24;
     const totalRows = specs.reduce((acc, sm) => {
       const n = list.filter((g) => g.spec === sm.spec).length;
       if (asmLabelMode === 'index') return acc + Math.max(1, Math.ceil(n / colCount));
       const items = list
         .filter((g) => g.spec === sm.spec)
         .map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
-      const maxW = Math.max(120, viewW - 24 - 118);
+      const maxW = Math.max(160, canvasW - 24 - 118);
+      mctx.font = summaryFont;
       return acc + Math.max(1, layoutTokenWrappedLines(mctx, items, maxW).length);
     }, 0);
-    footerH = 44 + 24 + totalRows * 22 + 16;
+    footerH = 44 + specRowH + totalRows * 22 + 16;
   } else if (asmLabelMode === 'index') {
     const rows = Math.max(1, Math.ceil(list.length / colCount));
     footerH = 44 + rows * 25 + 14;
@@ -2560,11 +2689,20 @@ function renderAssemblyCompositeCanvas() {
   markerGroup.visible = false;
   groundAxesGroup.visible = false;
   axesHelper.visible = false;
+
+  // Temporarily render Three.js at exact (canvasW, frameH) landscape resolution when viewport is narrower
+  const needTempResize = canvasW !== viewW || frameH !== viewH;
+  const savedAspect = camera.aspect;
+  if (needTempResize) {
+    camera.aspect = canvasW / frameH;
+    camera.updateProjectionMatrix();
+    renderer.setSize(canvasW, frameH, false);
+  }
   renderer.render(scene, camera);
 
   const out = document.createElement('canvas');
-  out.width = viewW * scale;
-  out.height = (viewH + headerH + footerH) * scale;
+  out.width = canvasW * scale;
+  out.height = (frameH + headerH + footerH) * scale;
   const ctx = out.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, out.width, out.height);
@@ -2591,26 +2729,34 @@ function renderAssemblyCompositeCanvas() {
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(20, headerH - 1);
-  ctx.lineTo(viewW - 20, headerH - 1);
+  ctx.lineTo(canvasW - 20, headerH - 1);
   ctx.stroke();
   ctx.restore();
 
-  // Main 3D frame + projected 2D labels
-  ctx.drawImage(renderer.domElement, 0, headerH * scale, viewW * scale, viewH * scale);
+  // Main 3D frame + projected 2D labels (exact matching coordinate space)
+  ctx.drawImage(renderer.domElement, 0, headerH * scale, canvasW * scale, frameH * scale);
   ctx.save();
   ctx.translate(0, headerH * scale);
-  drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale);
+  drawAssemblyLabelsOnCtx(ctx, canvasW, frameH, scale);
   ctx.restore();
+
+  // Restore viewport camera & renderer size immediately after compositing
+  if (needTempResize) {
+    camera.aspect = savedAspect;
+    camera.updateProjectionMatrix();
+    renderer.setSize(viewW, viewH, false);
+    renderer.render(scene, camera);
+  }
 
   // Footer legend & grouped summary
   ctx.save();
   ctx.scale(scale, scale);
-  let fy = headerH + viewH;
+  let fy = headerH + frameH;
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.moveTo(20, fy + 1);
-  ctx.lineTo(viewW - 20, fy + 1);
+  ctx.lineTo(canvasW - 20, fy + 1);
   ctx.stroke();
   fy += 20;
 
@@ -2618,37 +2764,37 @@ function renderAssemblyCompositeCanvas() {
   ctx.textAlign = 'left';
 
   if (isMultiSpec) {
-    // Spec mapping header with border-style swatch
+    // Spec mapping header with wrapped border-style swatches
     ctx.fillStyle = '#0f172a';
     ctx.font = "700 12.5px 'Microsoft YaHei', 'SimHei', sans-serif";
     ctx.fillText('型材规格对照：', 24, fy);
-    let sx = 118;
-    for (const sm of specs) {
-      roundRectPath(ctx, sx, fy - 8, 22, 16, 4);
-      ctx.fillStyle = sm.style.fill;
-      ctx.fill();
-      ctx.lineWidth = 1.4;
-      ctx.strokeStyle = '#334155';
-      ctx.setLineDash(sm.style.dash);
-      ctx.stroke();
-      if (sm.style.doubleBorder) {
-        roundRectPath(ctx, sx + 2, fy - 6, 18, 12, 2.5);
-        ctx.setLineDash([]);
-        ctx.lineWidth = 0.8;
+    specRows.forEach((rowItems, rIdx) => {
+      const ry = fy + rIdx * 24;
+      for (const { sm, desc, x: sx } of rowItems) {
+        roundRectPath(ctx, sx, ry - 8, 22, 16, 4);
+        ctx.fillStyle = sm.style.fill;
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#334155';
+        ctx.setLineDash(sm.style.dash);
         ctx.stroke();
+        if (sm.style.doubleBorder) {
+          roundRectPath(ctx, sx + 2, ry - 6, 18, 12, 2.5);
+          ctx.setLineDash([]);
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = "700 11px 'Microsoft YaHei', 'SimHei', sans-serif";
+        ctx.textAlign = 'center';
+        ctx.fillText(sm.prefix, sx + 11, ry + 0.5);
+        ctx.textAlign = 'left';
+        ctx.font = specDescFont;
+        ctx.fillText(desc, sx + 28, ry);
       }
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#0f172a';
-      ctx.font = "700 11px 'Microsoft YaHei', 'SimHei', sans-serif";
-      ctx.textAlign = 'center';
-      ctx.fillText(sm.prefix, sx + 11, fy + 0.5);
-      ctx.textAlign = 'left';
-      const desc = `${sm.prefix}组 ${sm.spec}（${sm.style.label}，共${sm.totalCount}根）`;
-      ctx.font = "600 12px 'Microsoft YaHei', 'SimHei', sans-serif";
-      ctx.fillText(desc, sx + 28, fy);
-      sx += ctx.measureText(desc).width + 44;
-    }
-    fy += 24;
+    });
+    fy += Math.max(1, specRows.length) * 24;
 
     for (const sm of specs) {
       const sGroups = list.filter((g) => g.spec === sm.spec);
@@ -2661,7 +2807,7 @@ function renderAssemblyCompositeCanvas() {
           const col = idx % colCount;
           const row = Math.floor(idx / colCount);
           rowOffset = Math.max(rowOffset, row);
-          const cx = 118 + col * ((viewW - 140) / colCount);
+          const cx = 118 + col * ((canvasW - 140) / colCount);
           const cy = fy + row * 22;
           ctx.fillStyle = g.color;
           ctx.font = "700 12px 'Microsoft YaHei', 'SimHei', sans-serif";
@@ -2672,7 +2818,7 @@ function renderAssemblyCompositeCanvas() {
         ctx.font = summaryFont;
         ctx.fillStyle = '#0f172a';
         const items = sGroups.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
-        const lines = layoutTokenWrappedLines(ctx, items, Math.max(120, viewW - 24 - 118));
+        const lines = layoutTokenWrappedLines(ctx, items, Math.max(160, canvasW - 24 - 118));
         lines.forEach((line, lIdx) => {
           ctx.fillText(line, 118, fy + lIdx * summaryLineH);
         });
@@ -2938,6 +3084,54 @@ window.addEventListener('resize', () => {
     drawerBackdropEl.classList.add('hidden');
   }
 });
+
+// Mobile bottom sheets helpers & handlers
+function openSheet(el) {
+  if (!el) return;
+  el.classList.remove('hidden');
+}
+function closeSheet(el) {
+  if (!el) return;
+  el.classList.add('hidden');
+}
+function closeAllMobileSheets() {
+  [mobileMenuSheetEl, mobileExportSheetEl, mobileBrushSheetEl, recentFilesModalEl].forEach(closeSheet);
+}
+
+document.querySelectorAll('[data-close-sheet]').forEach((btn) => {
+  btn.addEventListener('click', () => closeSheet(document.getElementById(btn.dataset.closeSheet)));
+});
+[mobileMenuSheetEl, mobileExportSheetEl, mobileBrushSheetEl, recentFilesModalEl].forEach((overlay) => {
+  if (!overlay) return;
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeSheet(overlay);
+  });
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeAllMobileSheets();
+});
+
+if (btnMobileMenu) btnMobileMenu.addEventListener('click', () => openSheet(mobileMenuSheetEl));
+if (mobileFileTitleBtn) mobileFileTitleBtn.addEventListener('click', () => openSheet(recentFilesModalEl));
+if (btnMobileExportMenu) btnMobileExportMenu.addEventListener('click', () => openSheet(mobileExportSheetEl));
+if (btnMobileBrushFab) btnMobileBrushFab.addEventListener('click', () => openSheet(mobileBrushSheetEl));
+
+if (mBtnOpenScene) mBtnOpenScene.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); fileInputEl.click(); });
+if (mBtnRecentFiles) mBtnRecentFiles.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); openSheet(recentFilesModalEl); });
+if (mBtnExportProject) mBtnExportProject.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnExportProject.click(); });
+if (mBtnOpenProject) mBtnOpenProject.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); projectInputEl.click(); });
+if (mBtnResetView) mBtnResetView.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnResetView.click(); });
+if (mBtnToggleXray) mBtnToggleXray.addEventListener('click', () => btnToggleXray.click());
+if (mBtnToggleJoints) mBtnToggleJoints.addEventListener('click', () => btnToggleJoints.click());
+if (mBtnUndo) mBtnUndo.addEventListener('click', () => btnUndo.click());
+if (mBtnRedo) mBtnRedo.addEventListener('click', () => btnRedo.click());
+if (mBtnSheetModal) mBtnSheetModal.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnSheetModal.click(); });
+if (mBtnAssemblyMode) mBtnAssemblyMode.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnAssemblyMode.click(); });
+if (mBtnBomModal) mBtnBomModal.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnBomModal.click(); });
+
+if (mQuickSheet) mQuickSheet.addEventListener('click', () => { closeSheet(mobileExportSheetEl); btnSheetModal.click(); });
+if (mQuickAssembly) mQuickAssembly.addEventListener('click', () => { closeSheet(mobileExportSheetEl); btnAssemblyMode.click(); });
+if (mQuickBom) mQuickBom.addEventListener('click', () => { closeSheet(mobileExportSheetEl); btnBomModal.click(); });
 
 init().catch((err) => {
   statusTextEl.textContent = `初始化失败: ${err.message}`;
