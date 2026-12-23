@@ -44,8 +44,15 @@ const printMountEl = document.getElementById('printMount');
 const btnAssemblyMode = document.getElementById('btnAssemblyMode');
 const assemblyBarEl = document.getElementById('assemblyBar');
 const assemblyLabelCanvas = document.getElementById('assemblyLabelCanvas');
-const btnExportAssemblyPng = document.getElementById('btnExportAssemblyPng');
+const btnPreviewAssembly = document.getElementById('btnPreviewAssembly');
+const btnDownloadAssemblyPng = document.getElementById('btnDownloadAssemblyPng');
 const btnExitAssemblyMode = document.getElementById('btnExitAssemblyMode');
+const assemblyPreviewModalEl = document.getElementById('assemblyPreviewModal');
+const assemblyPreviewImgEl = document.getElementById('assemblyPreviewImg');
+const btnCopyAssemblyImg = document.getElementById('btnCopyAssemblyImg');
+const btnModalDownloadAssemblyPng = document.getElementById('btnModalDownloadAssemblyPng');
+const btnCloseAssemblyPreview = document.getElementById('btnCloseAssemblyPreview');
+const toastBannerEl = document.getElementById('toastBanner');
 const brushBarEl = document.getElementById('brushBar');
 const processBrushSlotsEl = document.getElementById('processBrushSlots');
 const brushHintEl = document.getElementById('brushHint');
@@ -229,8 +236,36 @@ let jointsVisible = true;
 let assemblyMode = false;
 let asmLabelMode = 'length'; // 'length' | 'index'
 let asmUnit = 'cm'; // 'cm' | 'mm'
-let asmSize = 'md'; // 'sm' | 'md' | 'lg'
+let asmSize = 'md'; // 'xs' | 'sm' | 'md' | 'lg'
 let asmSavedState = null;
+let lastAssemblyBlob = null;
+let lastAssemblyObjectUrl = '';
+let toastTimer = null;
+
+function showToast(msg, durationMs = 2600) {
+  if (!toastBannerEl) return;
+  toastBannerEl.textContent = msg;
+  toastBannerEl.classList.remove('hidden');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastBannerEl.classList.add('hidden');
+    toastTimer = null;
+  }, durationMs);
+}
+
+const ASM_SIZE_CONFIGS = {
+  xs: { fontSize: 6.8, subFontSize: 5.2, padX: 3.2, boxH: 12, dualBoxH: 17, lineWidth: 0.9, gapX: 2, gapY: 1.5, leaderThresh: 6, radius: 3.5 },
+  sm: { fontSize: 10, subFontSize: 7.5, padX: 5, boxH: 17, dualBoxH: 24, lineWidth: 1.2, gapX: 4, gapY: 3, leaderThresh: 10, radius: 5 },
+  md: { fontSize: 12.5, subFontSize: 9, padX: 6.5, boxH: 21, dualBoxH: 29, lineWidth: 1.4, gapX: 4, gapY: 3, leaderThresh: 10, radius: 6 },
+  lg: { fontSize: 15, subFontSize: 10.5, padX: 8, boxH: 25, dualBoxH: 34, lineWidth: 1.6, gapX: 5, gapY: 4, leaderThresh: 12, radius: 6 },
+};
+
+const ASM_SPEC_STYLES = [
+  { prefix: 'A', label: '实线白底', fill: 'rgba(255, 255, 255, 0.97)', dash: [], doubleBorder: false },
+  { prefix: 'B', label: '虚线浅底', fill: 'rgba(241, 245, 249, 0.97)', dash: [4, 2.5], doubleBorder: false },
+  { prefix: 'C', label: '双线淡黄', fill: 'rgba(254, 249, 195, 0.97)', dash: [], doubleBorder: true },
+  { prefix: 'D', label: '点线淡蓝', fill: 'rgba(239, 246, 255, 0.97)', dash: [1.8, 2.2], doubleBorder: false },
+];
 
 const ASM_PALETTE = [
   '#dc2626', '#2563eb', '#059669', '#d97706', '#7c3aed',
@@ -2116,24 +2151,66 @@ if (typeof ResizeObserver !== 'undefined') {
 }
 resize();
 
+function getSectionSpecCode(profile) {
+  const w = Math.round(Number(profile?.section_w || 0));
+  const h = Math.round(Number(profile?.section_h || 0));
+  if (w > 0 && h > 0) {
+    const a = Math.min(w, h);
+    const b = Math.max(w, h);
+    return `${a}${b}`;
+  }
+  return String(profile?.profile_type || '未知');
+}
+
 function getAssemblyGroups() {
   const profiles = currentPayload?.model?.profiles || [];
-  const map = new Map();
+  const specCounts = new Map();
+  const groupMap = new Map();
+
   for (const p of profiles) {
-    const key = `${p.profile_type}|${Math.round(p.length_mm * 10) / 10}`;
-    if (!map.has(key)) {
-      map.set(key, { key, profile_type: p.profile_type, length_mm: p.length_mm, count: 0 });
+    const spec = getSectionSpecCode(p);
+    specCounts.set(spec, (specCounts.get(spec) || 0) + 1);
+    const lenRounded = Math.round(p.length_mm * 10) / 10;
+    const key = `${spec}|${lenRounded}`;
+    if (!groupMap.has(key)) {
+      groupMap.set(key, { key, spec, profile_type: p.profile_type, length_mm: p.length_mm, count: 0 });
     }
-    map.get(key).count += 1;
+    groupMap.get(key).count += 1;
   }
-  const sorted = Array.from(map.values()).sort((a, b) => b.length_mm - a.length_mm || a.profile_type.localeCompare(b.profile_type));
+
+  // Rank specs by total count descending (primary spec gets 'A'), then spec code ascending
+  const specsSorted = Array.from(specCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([spec, totalCount], sIdx) => {
+      const baseStyle = ASM_SPEC_STYLES[sIdx % ASM_SPEC_STYLES.length];
+      const prefix = sIdx < 26 ? String.fromCharCode(65 + sIdx) : `S${sIdx + 1}`;
+      return { spec, totalCount, prefix, style: { ...baseStyle, prefix } };
+    });
+  const isMultiSpec = specsSorted.length >= 2;
+  const specMetaByCode = new Map(specsSorted.map((s) => [s.spec, s]));
+
+  const list = [];
   const byKey = new Map();
-  sorted.forEach((g, idx) => {
-    g.index = idx + 1;
-    g.color = ASM_PALETTE[idx % ASM_PALETTE.length];
-    byKey.set(g.key, g);
-  });
-  return { list: sorted, byKey };
+  let globalIdx = 0;
+
+  for (const sm of specsSorted) {
+    const specGroups = Array.from(groupMap.values())
+      .filter((g) => g.spec === sm.spec)
+      .sort((a, b) => b.length_mm - a.length_mm);
+    specGroups.forEach((g, localIdx) => {
+      globalIdx += 1;
+      g.index = globalIdx;
+      g.specPrefix = sm.prefix;
+      g.localIndex = localIdx + 1;
+      g.badgeText = isMultiSpec ? `${sm.prefix}${localIdx + 1}` : `${globalIdx}`;
+      g.color = ASM_PALETTE[(globalIdx - 1) % ASM_PALETTE.length];
+      g.specStyle = sm.style;
+      list.push(g);
+      byKey.set(g.key, g);
+    });
+  }
+
+  return { list, byKey, specs: specsSorted, isMultiSpec, specMetaByCode };
 }
 
 function fmtAsmLength(mm, unit = asmUnit) {
@@ -2145,9 +2222,20 @@ function fmtAsmLength(mm, unit = asmUnit) {
   return `${cm}`;
 }
 
-function computeProjectedLabels(viewW, viewH, fontSize, padX, boxH) {
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, h / 2, w / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+function computeProjectedLabels(viewW, viewH, cfg) {
   const profiles = currentPayload?.model?.profiles || [];
-  const { byKey } = getAssemblyGroups();
+  const { byKey, isMultiSpec } = getAssemblyGroups();
   const labels = [];
 
   for (const p of profiles) {
@@ -2160,15 +2248,35 @@ function computeProjectedLabels(viewW, viewH, fontSize, padX, boxH) {
     if (proj.z < -1 || proj.z > 1) continue;
     const ax = (proj.x * 0.5 + 0.5) * viewW;
     const ay = (-proj.y * 0.5 + 0.5) * viewH;
-    const key = `${p.profile_type}|${Math.round(p.length_mm * 10) / 10}`;
+    const spec = getSectionSpecCode(p);
+    const key = `${spec}|${Math.round(p.length_mm * 10) / 10}`;
     const grp = byKey.get(key);
-    const text = asmLabelMode === 'index' ? `${grp.index}` : fmtAsmLength(p.length_mm, asmUnit);
-    const estW = Math.max(boxH, text.length * fontSize * 0.66 + padX * 2);
-    labels.push({ ax, ay, x: ax, y: ay, w: estW, h: boxH, text, color: grp.color });
+    const lenText = fmtAsmLength(p.length_mm, asmUnit);
+    const isDualLine = isMultiSpec && asmLabelMode === 'length';
+    const text = asmLabelMode === 'index' ? grp.badgeText : lenText;
+    const subText = isDualLine ? grp.spec : '';
+    const boxH = isDualLine ? cfg.dualBoxH : cfg.boxH;
+    const mainW = text.length * cfg.fontSize * 0.66;
+    const subW = subText ? subText.length * cfg.subFontSize * 0.66 : 0;
+    const estW = Math.max(boxH, Math.max(mainW, subW) + cfg.padX * 2);
+    labels.push({
+      ax,
+      ay,
+      x: ax,
+      y: ay,
+      w: estW,
+      h: boxH,
+      text,
+      subText,
+      color: grp.color,
+      specStyle: grp.specStyle,
+      isMultiSpec,
+    });
   }
 
-  // Lightweight iterative collision relaxation
-  for (let iter = 0; iter < 14; iter++) {
+  // Lightweight iterative collision relaxation scaled to selected size tier
+  const maxIter = asmSize === 'xs' ? 20 : 14;
+  for (let iter = 0; iter < maxIter; iter++) {
     let moved = false;
     for (let i = 0; i < labels.length; i++) {
       for (let j = i + 1; j < labels.length; j++) {
@@ -2176,8 +2284,8 @@ function computeProjectedLabels(viewW, viewH, fontSize, padX, boxH) {
         const b = labels[j];
         const dx = b.x - a.x;
         const dy = b.y - a.y;
-        const minX = (a.w + b.w) * 0.5 + 4;
-        const minY = (a.h + b.h) * 0.5 + 3;
+        const minX = (a.w + b.w) * 0.5 + cfg.gapX;
+        const minY = (a.h + b.h) * 0.5 + cfg.gapY;
         if (Math.abs(dx) < minX && Math.abs(dy) < minY) {
           const ox = (minX - Math.abs(dx)) * 0.5;
           const oy = (minY - Math.abs(dy)) * 0.5;
@@ -2200,24 +2308,19 @@ function computeProjectedLabels(viewW, viewH, fontSize, padX, boxH) {
 }
 
 function drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale = 1) {
-  const sizeCfg = asmSize === 'sm'
-    ? { fontSize: 10, padX: 5, boxH: 17 }
-    : asmSize === 'lg'
-    ? { fontSize: 15, padX: 8, boxH: 25 }
-    : { fontSize: 12.5, padX: 6.5, boxH: 21 };
-
-  const labels = computeProjectedLabels(viewW, viewH, sizeCfg.fontSize, sizeCfg.padX, sizeCfg.boxH);
+  const cfg = ASM_SIZE_CONFIGS[asmSize] || ASM_SIZE_CONFIGS.md;
+  const labels = computeProjectedLabels(viewW, viewH, cfg);
   ctx.save();
   ctx.scale(scale, scale);
-  ctx.font = `700 ${sizeCfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // First draw leader lines for nudged badges
+  // Leader lines for nudged badges
   ctx.strokeStyle = 'rgba(71, 85, 105, 0.72)';
-  ctx.lineWidth = 1;
+  ctx.lineWidth = Math.max(0.65, cfg.lineWidth * 0.7);
+  ctx.setLineDash([]);
   for (const lb of labels) {
-    if (Math.hypot(lb.x - lb.ax, lb.y - lb.ay) > 10) {
+    if (Math.hypot(lb.x - lb.ax, lb.y - lb.ay) > cfg.leaderThresh) {
       ctx.beginPath();
       ctx.moveTo(lb.ax, lb.ay);
       ctx.lineTo(lb.x, lb.y);
@@ -2225,25 +2328,40 @@ function drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale = 1) {
     }
   }
 
-  // Then draw crisp white-background rounded pill badges
+  // Crisp rounded pill badges (with spec-specific border/fill in multi-spec mode)
   for (const lb of labels) {
     const rx = lb.x - lb.w / 2;
     const ry = lb.y - lb.h / 2;
-    const r = Math.min(lb.h / 2, 6);
-    ctx.beginPath();
-    ctx.moveTo(rx + r, ry);
-    ctx.arcTo(rx + lb.w, ry, rx + lb.w, ry + lb.h, r);
-    ctx.arcTo(rx + lb.w, ry + lb.h, rx, ry + lb.h, r);
-    ctx.arcTo(rx, ry + lb.h, rx, ry, r);
-    ctx.arcTo(rx, ry, rx + lb.w, ry, r);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    const style = lb.isMultiSpec ? lb.specStyle : ASM_SPEC_STYLES[0];
+
+    roundRectPath(ctx, rx, ry, lb.w, lb.h, cfg.radius);
+    ctx.fillStyle = style.fill;
     ctx.fill();
-    ctx.lineWidth = 1.4;
+
+    ctx.lineWidth = cfg.lineWidth;
     ctx.strokeStyle = lb.color;
+    ctx.setLineDash(style.dash.map((d) => d * Math.max(0.75, cfg.lineWidth / 1.2)));
     ctx.stroke();
+
+    if (style.doubleBorder) {
+      const inset = Math.max(1.4, cfg.lineWidth * 1.15);
+      roundRectPath(ctx, rx + inset, ry + inset, lb.w - inset * 2, lb.h - inset * 2, Math.max(1, cfg.radius - inset));
+      ctx.setLineDash([]);
+      ctx.lineWidth = Math.max(0.6, cfg.lineWidth * 0.65);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
     ctx.fillStyle = lb.color;
-    ctx.fillText(lb.text, lb.x, lb.y + 0.5);
+    if (lb.subText) {
+      ctx.font = `700 ${cfg.subFontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+      ctx.fillText(lb.subText, lb.x, lb.y - lb.h * 0.21);
+      ctx.font = `700 ${cfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+      ctx.fillText(lb.text, lb.x, lb.y + lb.h * 0.2);
+    } else {
+      ctx.font = `700 ${cfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+      ctx.fillText(lb.text, lb.x, lb.y + 0.4);
+    }
   }
   ctx.restore();
 }
@@ -2311,13 +2429,31 @@ function exitAssemblyMode() {
   btnAssemblyMode.classList.remove('active');
 }
 
-function exportAssemblyPng() {
-  if (!currentPayload) return;
+function renderAssemblyCompositeCanvas() {
+  if (!currentPayload) return null;
   const viewW = viewportEl.clientWidth;
   const viewH = viewportEl.clientHeight;
   const scale = 2;
   const headerH = 74;
-  const footerH = 76;
+  const { list, specs, isMultiSpec } = getAssemblyGroups();
+
+  const colCount = Math.min(6, Math.max(3, Math.floor((viewW - 48) / 150)));
+  const colW = (viewW - 48) / colCount;
+  const unitSuffix = asmUnit === 'mm' ? 'mm' : 'cm';
+
+  let footerH = 74;
+  if (isMultiSpec) {
+    const totalRows = specs.reduce((acc, sm) => {
+      const n = list.filter((g) => g.spec === sm.spec).length;
+      return acc + Math.max(1, Math.ceil(n / colCount));
+    }, 0);
+    footerH = 44 + specs.length * 22 + totalRows * 24 + 16;
+  } else if (asmLabelMode === 'index') {
+    const rows = Math.max(1, Math.ceil(list.length / colCount));
+    footerH = 38 + rows * 25 + 14;
+  } else {
+    footerH = 68;
+  }
 
   // Ensure clean frame right before compositing (no joint arrows, dots, screws, or axes)
   jointsGroup.visible = false;
@@ -2346,9 +2482,12 @@ function exportAssemblyPng() {
 
   const sz = currentPayload.summary.bounds_mm?.size || [0, 0, 0];
   const boundsCm = `${Math.round(sz[0] / 10)}×${Math.round(sz[2] / 10)}×${Math.round(sz[1] / 10)} cm`;
+  const specLabel = isMultiSpec
+    ? specs.map((s) => `${s.spec}×${s.totalCount}`).join(' + ')
+    : (orderMeta.profile_finish || specs[0]?.spec || '');
   ctx.fillStyle = '#475569';
   ctx.font = "600 13px 'Microsoft YaHei', 'SimHei', sans-serif";
-  ctx.fillText(`外框尺寸：${boundsCm}    型材：${orderMeta.profile_finish || ''}    单位：${asmUnit}`, 24, 56);
+  ctx.fillText(`外框尺寸：${boundsCm}    型材：${specLabel}    单位：${asmUnit}`, 24, 56);
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -2364,48 +2503,153 @@ function exportAssemblyPng() {
   drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale);
   ctx.restore();
 
-  // Footer summary strip
-  const { list } = getAssemblyGroups();
+  // Footer legend & grouped summary
   ctx.save();
   ctx.scale(scale, scale);
-  const fy = headerH + viewH;
+  let fy = headerH + viewH;
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.2;
   ctx.beginPath();
   ctx.moveTo(20, fy + 1);
   ctx.lineTo(viewW - 20, fy + 1);
   ctx.stroke();
+  fy += 20;
 
-  const unitSuffix = asmUnit === 'mm' ? 'mm' : 'cm';
-  ctx.font = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  if (asmLabelMode === 'index') {
-    const colCount = Math.min(6, Math.max(3, Math.floor((viewW - 48) / 145)));
-    const colW = (viewW - 48) / colCount;
-    list.forEach((g, idx) => {
-      const col = idx % colCount;
-      const row = Math.floor(idx / colCount);
-      if (row >= 2) return;
-      const cx = 24 + col * colW;
-      const cy = fy + 24 + row * 28;
-      const badge = CIRCLED_IDX[g.index - 1] || `(${g.index})`;
-      ctx.fillStyle = g.color;
-      ctx.fillText(`${badge} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`, cx, cy);
-    });
-  } else {
-    const summaryText = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`).join('  ·  ');
+  if (isMultiSpec) {
+    // Spec mapping header with border-style swatch
     ctx.fillStyle = '#0f172a';
-    ctx.fillText(`下料汇总：${summaryText}`, 24, fy + 38);
+    ctx.font = "700 12.5px 'Microsoft YaHei', 'SimHei', sans-serif";
+    ctx.fillText('型材规格对照：', 24, fy);
+    let sx = 118;
+    for (const sm of specs) {
+      roundRectPath(ctx, sx, fy - 8, 22, 16, 4);
+      ctx.fillStyle = sm.style.fill;
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = '#334155';
+      ctx.setLineDash(sm.style.dash);
+      ctx.stroke();
+      if (sm.style.doubleBorder) {
+        roundRectPath(ctx, sx + 2, fy - 6, 18, 12, 2.5);
+        ctx.setLineDash([]);
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = "700 11px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.textAlign = 'center';
+      ctx.fillText(sm.prefix, sx + 11, fy + 0.5);
+      ctx.textAlign = 'left';
+      const desc = `${sm.prefix}组 ${sm.spec}（${sm.style.label}，共${sm.totalCount}根）`;
+      ctx.font = "600 12px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.fillText(desc, sx + 28, fy);
+      sx += ctx.measureText(desc).width + 44;
+    }
+    fy += 24;
+
+    for (const sm of specs) {
+      const sGroups = list.filter((g) => g.spec === sm.spec);
+      ctx.fillStyle = '#334155';
+      ctx.font = "700 12px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.fillText(`${sm.prefix}组 (${sm.spec})：`, 24, fy);
+      let rowOffset = 0;
+      sGroups.forEach((g, idx) => {
+        const col = idx % colCount;
+        const row = Math.floor(idx / colCount);
+        rowOffset = Math.max(rowOffset, row);
+        const cx = 118 + col * ((viewW - 140) / colCount);
+        const cy = fy + row * 24;
+        ctx.fillStyle = g.color;
+        ctx.font = "700 12px 'Microsoft YaHei', 'SimHei', sans-serif";
+        const itemLabel = asmLabelMode === 'index'
+          ? `${g.badgeText} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`
+          : `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`;
+        ctx.fillText(itemLabel, cx, cy);
+      });
+      fy += (rowOffset + 1) * 24;
+    }
+  } else {
+    // Single spec: clean classic layout with spec noted once
+    const singleSpec = specs[0]?.spec || '';
+    ctx.fillStyle = '#475569';
+    ctx.font = "600 12px 'Microsoft YaHei', 'SimHei', sans-serif";
+    ctx.fillText(`型材规格：${singleSpec}（共 ${specs[0]?.totalCount || 0} 根）`, 24, fy);
+    fy += 24;
+    if (asmLabelMode === 'index') {
+      ctx.font = "700 12.5px 'Microsoft YaHei', 'SimHei', sans-serif";
+      list.forEach((g, idx) => {
+        const col = idx % colCount;
+        const row = Math.floor(idx / colCount);
+        const cx = 24 + col * colW;
+        const cy = fy + row * 25;
+        const badge = CIRCLED_IDX[g.index - 1] || `(${g.index})`;
+        ctx.fillStyle = g.color;
+        ctx.fillText(`${badge} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`, cx, cy);
+      });
+    } else {
+      const summaryText = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`).join('  ·  ');
+      ctx.fillStyle = '#0f172a';
+      ctx.font = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.fillText(`下料汇总：${summaryText}`, 24, fy);
+    }
   }
   ctx.restore();
+  return out;
+}
 
-  const baseName = currentPayload.summary.source_file.replace(/\.scene$/i, '');
+function getAssemblyPngFilename() {
+  const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.scene$/i, '');
+  return `${baseName}_尺寸标识图.png`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = out.toDataURL('image/png');
-  a.download = `${baseName}_尺寸标识图.png`;
+  a.href = url;
+  a.download = filename;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function canvasToBlob(canvas) {
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
+}
+
+function closeAssemblyPreviewModal() {
+  assemblyPreviewModalEl.classList.add('hidden');
+  assemblyPreviewImgEl.removeAttribute('src');
+  if (lastAssemblyObjectUrl) {
+    URL.revokeObjectURL(lastAssemblyObjectUrl);
+    lastAssemblyObjectUrl = '';
+  }
+  lastAssemblyBlob = null;
+}
+
+async function openAssemblyPreviewModal() {
+  const canvas = renderAssemblyCompositeCanvas();
+  if (!canvas) return;
+  const blob = await canvasToBlob(canvas);
+  if (!blob) return;
+  if (lastAssemblyObjectUrl) URL.revokeObjectURL(lastAssemblyObjectUrl);
+  lastAssemblyBlob = blob;
+  lastAssemblyObjectUrl = URL.createObjectURL(blob);
+  assemblyPreviewImgEl.src = lastAssemblyObjectUrl;
+  assemblyPreviewModalEl.classList.remove('hidden');
+}
+
+async function downloadAssemblyPngDirect() {
+  if (lastAssemblyBlob) {
+    downloadBlob(lastAssemblyBlob, getAssemblyPngFilename());
+    return;
+  }
+  const canvas = renderAssemblyCompositeCanvas();
+  if (!canvas) return;
+  const blob = await canvasToBlob(canvas);
+  if (blob) downloadBlob(blob, getAssemblyPngFilename());
 }
 
 btnAssemblyMode.addEventListener('click', () => {
@@ -2413,7 +2657,37 @@ btnAssemblyMode.addEventListener('click', () => {
   else enterAssemblyMode();
 });
 btnExitAssemblyMode.addEventListener('click', exitAssemblyMode);
-btnExportAssemblyPng.addEventListener('click', exportAssemblyPng);
+btnPreviewAssembly.addEventListener('click', openAssemblyPreviewModal);
+btnDownloadAssemblyPng.addEventListener('click', async () => {
+  const canvas = renderAssemblyCompositeCanvas();
+  if (!canvas) return;
+  const blob = await canvasToBlob(canvas);
+  if (blob) downloadBlob(blob, getAssemblyPngFilename());
+});
+btnCloseAssemblyPreview.addEventListener('click', closeAssemblyPreviewModal);
+assemblyPreviewModalEl.addEventListener('click', (e) => {
+  if (e.target === assemblyPreviewModalEl) closeAssemblyPreviewModal();
+});
+btnModalDownloadAssemblyPng.addEventListener('click', downloadAssemblyPngDirect);
+btnCopyAssemblyImg.addEventListener('click', async () => {
+  if (!lastAssemblyBlob) return;
+  try {
+    if (!navigator.clipboard || typeof window.ClipboardItem === 'undefined') {
+      throw new Error('Clipboard API unsupported');
+    }
+    await navigator.clipboard.write([
+      new window.ClipboardItem({ 'image/png': lastAssemblyBlob }),
+    ]);
+    showToast('已复制到剪贴板，可直接粘贴发送');
+  } catch {
+    showToast('当前环境不支持一键复制，请右键图片 → 复制图片，或点击下载 PNG', 3800);
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !assemblyPreviewModalEl.classList.contains('hidden')) {
+    closeAssemblyPreviewModal();
+  }
+});
 assemblyBarEl.querySelectorAll('[data-asm-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
     asmLabelMode = btn.dataset.asmMode;

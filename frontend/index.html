@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.2</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.3</span></div>
       <div class="toolbar-group">
         <label class="btn btn-primary" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -81,11 +81,13 @@
             <button class="seg-btn" data-asm-unit="mm">mm</button>
           </div>
           <div class="assembly-seg">
+            <button class="seg-btn" data-asm-size="xs" title="极小字号（适合大型复杂框架）">微</button>
             <button class="seg-btn" data-asm-size="sm">小</button>
             <button class="seg-btn active" data-asm-size="md">中</button>
             <button class="seg-btn" data-asm-size="lg">大</button>
           </div>
-          <button id="btnExportAssemblyPng" class="btn btn-primary">导出组装图 PNG</button>
+          <button id="btnPreviewAssembly" class="btn btn-primary">预览</button>
+          <button id="btnDownloadAssemblyPng" class="btn">下载 PNG</button>
           <button id="btnExitAssemblyMode" class="btn">退出标识图</button>
         </div>
         <div id="dropOverlay" class="drop-overlay hidden">松开以上传 .scene 文件</div>
@@ -135,6 +137,26 @@
       <div id="sheetPreviewHost" class="sheet-preview-host"></div>
     </div>
   </div>
+
+  <!-- Assembly Diagram Preview Modal -->
+  <div id="assemblyPreviewModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sheet">
+      <div class="modal-header">
+        <span>尺寸标识图预览</span>
+        <div class="toolbar-group">
+          <button id="btnCopyAssemblyImg" class="btn btn-primary">复制图片</button>
+          <button id="btnModalDownloadAssemblyPng" class="btn">下载 PNG</button>
+          <button id="btnCloseAssemblyPreview" class="btn-link">关闭</button>
+        </div>
+      </div>
+      <div class="assembly-preview-host">
+        <img id="assemblyPreviewImg" alt="尺寸标识图预览" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast notification -->
+  <div id="toastBanner" class="toast-banner hidden"></div>
 
   <!-- Dedicated print container (only visible in @media print) -->
   <div id="printMount" class="print-mount"></div>
