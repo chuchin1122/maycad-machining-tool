@@ -51,6 +51,7 @@ const assemblyPreviewModalEl = document.getElementById('assemblyPreviewModal');
 const assemblyPreviewImgEl = document.getElementById('assemblyPreviewImg');
 const btnCopyAssemblyImg = document.getElementById('btnCopyAssemblyImg');
 const btnModalDownloadAssemblyPng = document.getElementById('btnModalDownloadAssemblyPng');
+const btnModalPrintAssembly = document.getElementById('btnModalPrintAssembly');
 const btnCloseAssemblyPreview = document.getElementById('btnCloseAssemblyPreview');
 const toastBannerEl = document.getElementById('toastBanner');
 const brushBarEl = document.getElementById('brushBar');
@@ -2760,6 +2761,60 @@ assemblyPreviewModalEl.addEventListener('click', (e) => {
   if (e.target === assemblyPreviewModalEl) closeAssemblyPreviewModal();
 });
 btnModalDownloadAssemblyPng.addEventListener('click', downloadAssemblyPngDirect);
+btnModalPrintAssembly.addEventListener('click', () => {
+  if (!lastAssemblyObjectUrl) return;
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow.document;
+  doc.open();
+  doc.write(`<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<title>尺寸标识图</title>
+<style>
+  @page { size: landscape; margin: 8mm; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  img {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    margin: 0 auto;
+  }
+</style>
+</head>
+<body>
+  <img id="printImg" src="${lastAssemblyObjectUrl}" alt="尺寸标识图" />
+</body>
+</html>`);
+  doc.close();
+
+  const img = doc.getElementById('printImg');
+  img.onload = () => {
+    setTimeout(() => {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+      setTimeout(() => iframe.remove(), 2000);
+    }, 60);
+  };
+});
 btnCopyAssemblyImg.addEventListener('click', async () => {
   if (!lastAssemblyBlob) return;
   try {

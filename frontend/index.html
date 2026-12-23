@@ -21,9 +21,9 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.6</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.7</span></div>
       <div class="toolbar-group">
-        <label class="btn btn-primary" title="打开本地 .scene 文件（也可直接拖入视口）">
+        <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
           <input id="fileInput" type="file" accept=".scene" hidden />
         </label>
@@ -35,18 +35,24 @@
           <div id="recentDropdownMenu" class="dropdown-menu hidden"></div>
         </div>
       </div>
+      <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
         <button id="btnResetView" class="btn">重置视角</button>
         <button id="btnToggleXray" class="btn toggle-btn">半透明: 关</button>
         <button id="btnToggleJoints" class="btn toggle-btn active">节点: 显示</button>
       </div>
+      <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
         <button id="btnUndo" class="btn" disabled title="撤销 (Ctrl+Z)">撤销</button>
         <button id="btnRedo" class="btn" disabled title="重做 (Ctrl+Y)">重做</button>
+      </div>
+      <span class="toolbar-divider" aria-hidden="true"></span>
+      <div class="toolbar-group">
         <button id="btnBomModal" class="btn">订单与配件</button>
         <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
-        <button id="btnAssemblyMode" class="btn">尺寸标识图</button>
+        <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
       </div>
+      <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
         <button id="btnExportProject" class="btn">保存工程</button>
         <label class="btn" title="打开 .project.json 工程存档">
@@ -146,6 +152,7 @@
         <div class="toolbar-group">
           <button id="btnCopyAssemblyImg" class="btn btn-primary">复制图片</button>
           <button id="btnModalDownloadAssemblyPng" class="btn">下载 PNG</button>
+          <button id="btnModalPrintAssembly" class="btn">打印 / 导出 PDF</button>
           <button id="btnCloseAssemblyPreview" class="btn-link">关闭</button>
         </div>
       </div>
