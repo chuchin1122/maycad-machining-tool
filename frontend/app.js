@@ -37,6 +37,8 @@ const btnClearSelection = document.getElementById('btnClearSelection');
 const bomModalEl = document.getElementById('bomModal');
 const bomModalBodyEl = document.getElementById('bomModalBody');
 const btnCloseBom = document.getElementById('btnCloseBom');
+const btnBomDone = document.getElementById('btnBomDone');
+const btnBomPreviewSheet = document.getElementById('btnBomPreviewSheet');
 const btnSheetModal = document.getElementById('btnSheetModal');
 const sheetModalEl = document.getElementById('sheetModal');
 const sheetPreviewHostEl = document.getElementById('sheetPreviewHost');
@@ -628,16 +630,32 @@ function isPointInsideProfileOBB(pt, profile, tol = 1.0) {
   );
 }
 
-function inferDefaultFinish(model) {
+function inferPrimarySeries(model) {
   const counts = {};
   for (const p of model?.profiles || []) {
-    const pt = String(p.profile_type || '');
-    const m = pt.match(/(4040|3030|2020)/);
-    const series = m ? m[1] : `${Math.round(Math.min(p.section_w, p.section_h))}${Math.round(Math.max(p.section_w, p.section_h))}`;
-    counts[series] = (counts[series] || 0) + 1;
+    const base = getBaseModule(p.section_w || 40, p.section_h || 40);
+    const s = base <= 22 ? '20' : base <= 33 ? '30' : '40';
+    counts[s] = (counts[s] || 0) + 1;
   }
-  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || '4040';
-  return `${top} 银白`;
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || '40';
+}
+
+function buildSeriesDefaultExtras(series = '40', surface = '银白') {
+  const s = ['20', '30', '40'].includes(String(series)) ? String(series) : '40';
+  const bolt = s === '20' ? 'M5' : s === '30' ? 'M6' : 'M8';
+  const surf = String(surface || '银白').trim() || '银白';
+  return [
+    { id: `corner_bracket_${s}`, name: `${s}${surf}角码`, spec: `${s}×${s}`, unit: '个', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
+    { id: `bracket_screw_${s}`, name: '角码配丝', spec: bolt, unit: '颗', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
+    { id: `bracket_nut_${s}`, name: '角码配母', spec: `${s}系列 ${bolt}`, unit: '颗', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
+    { id: `end_cap_${s}`, name: `${s}顶盖/堵头`, spec: `${s}×${s}`, unit: '个', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
+    { id: `leveling_foot_${s}`, name: `${s}脚杯/脚垫`, spec: `${bolt}/${s}`, unit: '个', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
+    { id: 'tool_hex', name: '随货工具', spec: '内六角扳手', unit: '把', per_set_qty: 0, multiply_by_sets: false, spare_qty: 0 },
+  ];
+}
+
+function inferDefaultFinish() {
+  return '银白';
 }
 
 function profileVisualScale(profile) {
@@ -1847,68 +1865,100 @@ function renderInspector() {
 }
 
 function normalizeExtraToCustom(list) {
-  return (list || []).map((it, idx) => ({
-    id: it.id || it.key || `ext_${idx + 1}`,
-    name: it.name || '',
-    spec: it.spec || '',
-    unit: it.unit || '个',
-    per_set_qty: Number(it.per_set_qty ?? it.qty ?? 0),
-    multiply_by_sets: Boolean(it.multiply_by_sets),
-    spare_qty: Number(it.spare_qty || 0),
-  }));
+  return (list || []).map((it, idx) => {
+    const isTool = String(it.id || it.key || '').includes('tool') || String(it.name || '').includes('工具');
+    return {
+      id: it.id || it.key || `ext_${idx + 1}`,
+      name: it.name || '',
+      spec: it.spec || '',
+      unit: it.unit || '个',
+      per_set_qty: Number(it.per_set_qty ?? it.qty ?? 0),
+      multiply_by_sets: it.multiply_by_sets !== undefined ? Boolean(it.multiply_by_sets) : !isTool,
+      spare_qty: Number(it.spare_qty || 0),
+    };
+  });
 }
 
 function renderBomModal() {
+  const sets = Math.max(1, parseInt(orderMeta.sets, 10) || 1);
+  const curFinish = String(orderMeta.profile_finish || '').trim();
+  const finishPresets = ['银白', '氧化黑', '工业本色'];
+  const finishChipsHtml = finishPresets
+    .map((p) => `<button type="button" class="finish-chip${curFinish === p ? ' active' : ''}" data-finish-preset="${p}">${p}</button>`)
+    .join('');
+
   const derived = compileResult?.hardware_bom?.derived || [];
   const derivedRows = derived.length
     ? derived
         .map(
-          (h) => `<tr>
-            <td><input type="text" value="${h.name}" data-dov-key="${h.key}" data-dov-field="name" /></td>
-            <td><input type="text" value="${h.spec || ''}" data-dov-key="${h.key}" data-dov-field="spec" /></td>
-            <td>${h.per_set_qty}</td>
-            <td><input type="number" min="0" value="${h.spare_qty}" data-dov-key="${h.key}" data-dov-field="spare_qty" /></td>
-            <td><strong>${h.display_expr}</strong></td>
+          (h) => `<tr class="bom-row-active">
+            <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${h.name}" data-dov-key="${h.key}" data-dov-field="name" /></td>
+            <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${h.spec || ''}" data-dov-key="${h.key}" data-dov-field="spec" /></td>
+            <td class="bom-col-center"><span class="bom-mobile-lbl">单套</span><strong>${h.per_set_qty}</strong></td>
+            <td class="bom-col-center"><span class="bom-mobile-lbl">备用量</span><input type="number" min="0" value="${h.spare_qty}" data-dov-key="${h.key}" data-dov-field="spare_qty" /></td>
+            <td class="bom-col-total"><span class="bom-mobile-lbl">汇总</span><strong>${h.display_expr}</strong></td>
           </tr>`
         )
         .join('')
-    : '<tr><td colspan="5" class="muted">暂无已标注工艺派生的五金件</td></tr>';
+    : '<tr><td colspan="5" class="muted bom-cell-empty">暂无已标注工艺派生的五金件</td></tr>';
 
   const extraRows = customItems
-    .map(
-      (it, idx) => `<tr>
-        <td><input type="text" value="${it.name}" data-ci-idx="${idx}" data-ci-field="name" placeholder="配件名称" /></td>
-        <td><input type="text" value="${it.spec || ''}" data-ci-idx="${idx}" data-ci-field="spec" placeholder="规格" /></td>
-        <td><input type="text" value="${it.unit || '个'}" style="width:46px" data-ci-idx="${idx}" data-ci-field="unit" /></td>
-        <td><input type="number" min="0" value="${it.per_set_qty || 0}" data-ci-idx="${idx}" data-ci-field="per_set_qty" /></td>
-        <td style="text-align:center"><input type="checkbox" ${it.multiply_by_sets ? 'checked' : ''} data-ci-idx="${idx}" data-ci-field="multiply_by_sets" /></td>
-        <td><input type="number" min="0" value="${it.spare_qty || 0}" data-ci-idx="${idx}" data-ci-field="spare_qty" /></td>
-        <td><button class="btn-link" style="color:#fca5a5" data-ci-del="${idx}">删</button></td>
-      </tr>`
-    )
+    .map((it, idx) => {
+      const perSet = Number(it.per_set_qty || 0);
+      const spare = Number(it.spare_qty || 0);
+      const isActive = perSet > 0 || spare > 0;
+      const total = perSet * (it.multiply_by_sets ? sets : 1) + spare;
+      const unitStr = it.unit || '个';
+      const summaryStr = isActive ? `= ${total} ${unitStr}` : '-';
+      return `<tr class="${isActive ? 'bom-row-active' : 'bom-row-dim'}">
+        <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${it.name}" data-ci-idx="${idx}" data-ci-field="name" placeholder="配件名称" /></td>
+        <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${it.spec || ''}" data-ci-idx="${idx}" data-ci-field="spec" placeholder="规格" /></td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">单位</span><input type="text" value="${unitStr}" style="width:46px;text-align:center" data-ci-idx="${idx}" data-ci-field="unit" /></td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">数量</span><input type="number" min="0" value="${perSet}" data-ci-idx="${idx}" data-ci-field="per_set_qty" /></td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">乘套数</span><input type="checkbox" class="bom-check" ${it.multiply_by_sets ? 'checked' : ''} data-ci-idx="${idx}" data-ci-field="multiply_by_sets" /></td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">备用</span><input type="number" min="0" value="${spare}" data-ci-idx="${idx}" data-ci-field="spare_qty" /></td>
+        <td class="bom-col-total"><span class="bom-mobile-lbl">汇总</span>${summaryStr}</td>
+        <td class="bom-col-center bom-cell-del"><button type="button" class="bom-del-btn" title="删除此项" data-ci-del="${idx}">×</button></td>
+      </tr>`;
+    })
     .join('');
 
+  const curSeries = inferPrimarySeries(currentPayload?.model);
   bomModalBodyEl.innerHTML = `
-    <div class="kv-title">订单抬头信息</div>
-    <div class="form-grid" style="grid-template-columns:1.2fr 0.8fr 1.2fr 0.7fr; margin-bottom:14px">
-      <label>客户名<input id="omCustomer" type="text" value="${orderMeta.customer_name || ''}" placeholder="如：阙先生" /></label>
-      <label>日期<input id="omDate" type="text" value="${orderMeta.order_date || ''}" placeholder="如：12/17" /></label>
-      <label>型材颜色/表面<input id="omFinish" type="text" value="${orderMeta.profile_finish || ''}" placeholder="如：4040 黑色" /></label>
-      <label>套数<input id="omSets" type="number" min="1" value="${orderMeta.sets || 1}" /></label>
+    <div class="bom-section-card">
+      <div class="bom-section-title"><span>订单抬头信息</span></div>
+      <div class="bom-order-grid">
+        <label>客户名<input id="omCustomer" type="text" value="${orderMeta.customer_name || ''}" placeholder="如：阙先生" /></label>
+        <label>日期<input id="omDate" type="text" value="${orderMeta.order_date || ''}" placeholder="如：12/17" /></label>
+        <label>型材颜色 / 表面
+          <input id="omFinish" type="text" value="${orderMeta.profile_finish || ''}" placeholder="银白" />
+          <div class="finish-chips">${finishChipsHtml}</div>
+        </label>
+        <label>套数<input id="omSets" type="number" min="1" value="${sets}" /></label>
+      </div>
     </div>
-    <div class="kv-title">工艺派生五金（可改写名称/规格与备用量）</div>
-    <table class="bom-table">
-      <thead><tr><th>名称</th><th>规格</th><th>单套</th><th>备用量</th><th>汇总表达式</th></tr></thead>
-      <tbody>${derivedRows}</tbody>
-    </table>
-    <div class="kv-title">
-      <span>自定义配件表（支持自由增删）</span>
-      <button id="btnAddCustomItem" class="btn btn-primary" style="padding:3px 9px;font-size:11px">+ 新增配件</button>
+
+    <div class="bom-section-card">
+      <div class="bom-section-title"><span>工艺派生五金（可改写名称 / 规格与备用量）</span></div>
+      <table class="bom-table">
+        <thead><tr><th>名称</th><th>规格</th><th class="bom-col-center">单套</th><th class="bom-col-center">备用量</th><th>汇总表达式</th></tr></thead>
+        <tbody>${derivedRows}</tbody>
+      </table>
     </div>
-    <table class="bom-table">
-      <thead><tr><th>名称</th><th>规格</th><th>单位</th><th>数量</th><th>乘套数</th><th>备用</th><th></th></tr></thead>
-      <tbody>${extraRows || '<tr><td colspan="7" class="muted">点击右上角“+ 新增配件”添加</td></tr>'}</tbody>
-    </table>
+
+    <div class="bom-section-card">
+      <div class="bom-section-title">
+        <span>自定义配件表（当前匹配 ${curSeries} 系列）</span>
+        <div class="bom-section-actions">
+          <button id="btnResetSeriesExtras" type="button" class="btn" style="padding:3px 9px;font-size:11px">按当前型材重置默认</button>
+          <button id="btnAddCustomItem" type="button" class="btn btn-primary" style="padding:3px 9px;font-size:11px">+ 新增配件</button>
+        </div>
+      </div>
+      <table class="bom-table">
+        <thead><tr><th>名称</th><th>规格</th><th class="bom-col-center">单位</th><th class="bom-col-center">数量</th><th class="bom-col-center">乘套数</th><th class="bom-col-center">备用</th><th>汇总</th><th></th></tr></thead>
+        <tbody>${extraRows || '<tr><td colspan="8" class="muted bom-cell-empty">点击右上角“+ 新增配件”添加</td></tr>'}</tbody>
+      </table>
+    </div>
   `;
 
   const bindOm = (id, field, isNum = false) => {
@@ -1922,6 +1972,14 @@ function renderBomModal() {
   bindOm('omDate', 'order_date');
   bindOm('omFinish', 'profile_finish');
   bindOm('omSets', 'sets', true);
+
+  bomModalBodyEl.querySelectorAll('[data-finish-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pushHistory();
+      orderMeta.profile_finish = btn.dataset.finishPreset;
+      refreshCompiled();
+    });
+  });
 
   bomModalBodyEl.querySelectorAll('[data-dov-key]').forEach((inp) => {
     inp.addEventListener('change', () => {
@@ -1952,6 +2010,18 @@ function renderBomModal() {
       customItems.splice(parseInt(btn.dataset.ciDel, 10), 1);
       refreshCompiled();
     });
+  });
+
+  document.getElementById('btnResetSeriesExtras').addEventListener('click', () => {
+    const hasQty = customItems.some((it) => Number(it.per_set_qty || 0) > 0 || Number(it.spare_qty || 0) > 0);
+    const series = inferPrimarySeries(currentPayload?.model);
+    if (hasQty && !window.confirm(`确定重置为 ${series} 系列默认配件吗？当前已填写的自定义数量将被替换。`)) {
+      return;
+    }
+    pushHistory();
+    customItems = buildSeriesDefaultExtras(series, orderMeta.profile_finish || '银白');
+    refreshCompiled();
+    showToast(`已重置为 ${series} 系列默认配件`);
   });
 
   document.getElementById('btnAddCustomItem').addEventListener('click', () => {
@@ -2135,6 +2205,13 @@ btnBomModal.addEventListener('click', () => {
   renderBomModal();
 });
 btnCloseBom.addEventListener('click', () => bomModalEl.classList.add('hidden'));
+if (btnBomDone) btnBomDone.addEventListener('click', () => bomModalEl.classList.add('hidden'));
+if (btnBomPreviewSheet) {
+  btnBomPreviewSheet.addEventListener('click', () => {
+    bomModalEl.classList.add('hidden');
+    btnSheetModal.click();
+  });
+}
 bomModalEl.addEventListener('click', (e) => {
   if (e.target === bomModalEl) bomModalEl.classList.add('hidden');
 });
@@ -2398,7 +2475,7 @@ function applyLoadedModel(payload, filename = '') {
   orderMeta = { ...defaultOrderMeta(), profile_finish: inferDefaultFinish(payload.model) };
   derivedOverrides = {};
   spareOverrides = {};
-  customItems = normalizeExtraToCustom(bomExtrasConfig?.extra_items || []);
+  customItems = buildSeriesDefaultExtras(inferPrimarySeries(payload.model), orderMeta.profile_finish);
   lastFrameSnapshotUrl = '';
   lastSheetPages = [];
   undoStack = [];
