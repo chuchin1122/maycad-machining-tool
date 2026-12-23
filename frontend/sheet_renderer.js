@@ -159,9 +159,45 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
   const baseBarH = compact ? 18 : 22;
   const barH = maxSlots >= 2 ? baseBarH + (maxSlots - 1) * 10 : baseBarH;
   const lengthMm = Math.max(1, Number(grp.length_mm || 1));
+  const minX = barX + 12;
+  const maxX = barX + barW - 12;
+  const availW = Math.max(0, maxX - minX);
+  const uniqueOffMap = new Map();
+  for (const sf of sideFeatures) {
+    const num = Number(sf.offset_mm || 0);
+    const key = num.toFixed(2);
+    if (!uniqueOffMap.has(key)) uniqueOffMap.set(key, num);
+  }
+  const sortedEntries = Array.from(uniqueOffMap.entries()).sort((a, b) => a[1] - b[1]);
+  const relaxedXMap = new Map();
+  if (sortedEntries.length > 0) {
+    const minGap = sortedEntries.length > 1 ? Math.min(18, availW / (sortedEntries.length - 1)) : 18;
+    const xs = sortedEntries.map(([, off]) => {
+      const ratio = Math.max(0, Math.min(1, off / lengthMm));
+      return Math.max(minX, Math.min(maxX, barX + ratio * barW));
+    });
+    // Forward pass: push overlapping neighbors right
+    for (let i = 1; i < xs.length; i++) {
+      if (xs[i] - xs[i - 1] < minGap) xs[i] = xs[i - 1] + minGap;
+    }
+    // Backward pass: pull back if rightmost exceeds maxX
+    if (xs[xs.length - 1] > maxX) {
+      xs[xs.length - 1] = maxX;
+      for (let i = xs.length - 1; i > 0; i--) {
+        if (xs[i] - xs[i - 1] < minGap) xs[i - 1] = xs[i] - minGap;
+      }
+    }
+    for (let i = 0; i < sortedEntries.length; i++) {
+      const clamped = Math.max(minX, Math.min(maxX, xs[i]));
+      relaxedXMap.set(sortedEntries[i][0], clamped);
+    }
+  }
   const mapX = (offsetMm) => {
-    const ratio = Math.max(0.04, Math.min(0.96, Number(offsetMm) / lengthMm));
-    return barX + ratio * barW;
+    const num = Number(offsetMm || 0);
+    const key = num.toFixed(2);
+    if (relaxedXMap.has(key)) return relaxedXMap.get(key);
+    const ratio = Math.max(0.04, Math.min(0.96, num / lengthMm));
+    return Math.max(minX, Math.min(maxX, barX + ratio * barW));
   };
   const mapSlotY = (sf) => {
     const { crossDim, slotCount } = getFeatureSlotInfo(grp, sf);
