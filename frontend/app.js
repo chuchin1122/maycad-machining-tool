@@ -26,7 +26,12 @@ const projectInputEl = document.getElementById('projectInput');
 const statusTextEl = document.getElementById('statusText');
 const dropOverlayEl = document.getElementById('dropOverlay');
 const hoverTooltipEl = document.getElementById('hoverTooltip');
+const inspectorPanelEl = document.getElementById('inspectorPanel');
+const inspectorHeaderEl = document.getElementById('inspectorHeader');
 const inspectorTitleEl = document.getElementById('inspectorTitle');
+const mobileDrawerMetaEl = document.getElementById('mobileDrawerMeta');
+const btnToggleDrawerEl = document.getElementById('btnToggleDrawer');
+const drawerBackdropEl = document.getElementById('drawerBackdrop');
 const inspectorBodyEl = document.getElementById('inspectorBody');
 const btnClearSelection = document.getElementById('btnClearSelection');
 const bomModalEl = document.getElementById('bomModal');
@@ -1127,7 +1132,19 @@ function kvRow(k, v) {
   return `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`;
 }
 
+function updateMobileDrawerMeta() {
+  if (!mobileDrawerMetaEl) return;
+  if (!currentPayload) {
+    mobileDrawerMetaEl.textContent = '';
+    return;
+  }
+  const st = compileResult?.stats || { annotated_joints: 0, total_joints: currentPayload.summary?.total_joints || 0 };
+  const totalMeters = (currentPayload.model?.profiles || []).reduce((acc, p) => acc + Number(p.length_mm || 0), 0) / 1000.0;
+  mobileDrawerMetaEl.textContent = `${st.annotated_joints}/${st.total_joints} · ${totalMeters.toFixed(2)} m`;
+}
+
 function renderInspector() {
+  updateMobileDrawerMeta();
   if (!currentPayload) {
     inspectorTitleEl.textContent = '模型摘要';
     btnClearSelection.classList.add('hidden');
@@ -2881,6 +2898,46 @@ async function init() {
     await loadSample('sample.scene');
   }
 }
+
+let mobileDrawerOpen = false;
+
+function isMobileLayout() {
+  return window.matchMedia('(max-width: 768px)').matches;
+}
+
+function setMobileDrawerOpen(open) {
+  mobileDrawerOpen = Boolean(open);
+  if (!inspectorPanelEl) return;
+  inspectorPanelEl.classList.toggle('drawer-open', mobileDrawerOpen);
+  if (btnToggleDrawerEl) {
+    btnToggleDrawerEl.textContent = mobileDrawerOpen ? '收起 ▼' : '展开 ▲';
+  }
+  if (drawerBackdropEl) {
+    drawerBackdropEl.classList.toggle('hidden', !mobileDrawerOpen || !isMobileLayout());
+  }
+}
+
+if (btnToggleDrawerEl) {
+  btnToggleDrawerEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMobileDrawerOpen(!mobileDrawerOpen);
+  });
+}
+if (inspectorHeaderEl) {
+  inspectorHeaderEl.addEventListener('click', (e) => {
+    if (!isMobileLayout()) return;
+    if (e.target.closest('button')) return;
+    setMobileDrawerOpen(!mobileDrawerOpen);
+  });
+}
+if (drawerBackdropEl) {
+  drawerBackdropEl.addEventListener('click', () => setMobileDrawerOpen(false));
+}
+window.addEventListener('resize', () => {
+  if (!isMobileLayout() && drawerBackdropEl) {
+    drawerBackdropEl.classList.add('hidden');
+  }
+});
 
 init().catch((err) => {
   statusTextEl.textContent = `初始化失败: ${err.message}`;
