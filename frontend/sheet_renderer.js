@@ -304,26 +304,19 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
       }
     });
 
-    // Material meter summary block (per spec + grand total)
-    ly += 6;
-    const sumBoxTop = ly;
-    const sumLineH = 16;
-    const sumBoxH = 10 + (cutGroups.length + 1) * sumLineH + 4;
-    svg += `<rect x="34" y="${sumBoxTop}" width="${splitX - 52}" height="${sumBoxH}" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>`;
-    let sy = sumBoxTop + 15;
+    // Clean single-row grand total (no duplicate per-spec card)
     let grandQty = 0;
     let grandMeters = 0;
     for (const cg of cutGroups) {
       grandQty += cg.totalQty;
       grandMeters += cg.totalMeters;
-      svg += `<text x="41" y="${sy}" font-size="10.8" fill="#334155">${esc(cg.title)}</text>`;
-      svg += `<text x="${splitX - 24}" y="${sy}" text-anchor="end" font-size="10.8" font-weight="600" fill="#0f172a">${cg.totalQty} 根 / ${cg.totalMeters.toFixed(2)} m</text>`;
-      sy += sumLineH;
     }
-    svg += `<line x1="41" y1="${sy - 11}" x2="${splitX - 24}" y2="${sy - 11}" stroke="#cbd5e1" stroke-width="0.8"/>`;
-    svg += `<text x="41" y="${sy}" font-size="11.2" font-weight="700" fill="#0f172a">合计${sets > 1 ? `（${sets}套）` : ''}</text>`;
-    svg += `<text x="${splitX - 24}" y="${sy}" text-anchor="end" font-size="11.2" font-weight="800" fill="#1d4ed8">${grandQty} 根 / ${grandMeters.toFixed(2)} m</text>`;
-    ly = sumBoxTop + sumBoxH + 4;
+    ly += 2;
+    svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#cbd5e1" stroke-width="0.9"/>`;
+    ly += 17;
+    svg += `<text x="41" y="${ly}" font-size="11.5" font-weight="700" fill="#0f172a">合计${sets > 1 ? `（${sets}套）` : ''}</text>`;
+    svg += `<text x="${splitX - 18}" y="${ly}" text-anchor="end" font-size="11.5" font-weight="800" fill="#1d4ed8">${grandQty} 根 / ${grandMeters.toFixed(2)} m</text>`;
+    ly += 8;
   }
 
   // Left Column: Hardware BOM
