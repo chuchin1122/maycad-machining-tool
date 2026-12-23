@@ -87,6 +87,45 @@ function shortSeries(profileType) {
   return m ? m[1] : s;
 }
 
+function getBaseModule(w, h) {
+  const rawBase = Math.min(Number(w || 0), Number(h || 0));
+  if (rawBase <= 0) return 40;
+  for (const std of [20, 30, 40]) {
+    if (Math.abs(rawBase - std) <= 1.0) return std;
+  }
+  for (const std of [40, 30, 20]) {
+    if (rawBase >= std * 2 - 1.0 && Math.abs(rawBase / std - Math.round(rawBase / std)) <= 0.05) {
+      return std;
+    }
+  }
+  return rawBase;
+}
+
+function getFeatureSlotInfo(grp, sf) {
+  const w = Number(grp?.section_w || 0);
+  const h = Number(grp?.section_h || 0);
+  const crossDim = (sf.face === 'A' || sf.face === 'C') ? h : w;
+  const base = getBaseModule(w, h);
+  const slotCount = (base > 0 && crossDim > 0) ? Math.max(1, Math.round(crossDim / base)) : 1;
+  return { crossDim, slotCount };
+}
+
+function mergeDimEntries(rawEntries) {
+  const sorted = [...rawEntries].sort((a, b) => a.offsetMm - b.offsetMm);
+  const merged = [];
+  for (const item of sorted) {
+    const prev = merged.find(
+      (g) => g.color === item.color && Math.abs(g.offsetMm - item.offsetMm) <= 1.0
+    );
+    if (prev) {
+      prev.count += 1;
+    } else {
+      merged.push({ ...item, count: 1 });
+    }
+  }
+  return merged;
+}
+
 function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSeriesTag = false) {
   const lenText = fmtLength(grp.length_mm, unit);
   const seriesPrefix = showSeriesTag ? `[${shortSeries(grp.profile_type)}] ` : '';
@@ -104,11 +143,24 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
   const barX = x + 36;
   const barW = Math.max(160, width - 72);
   const barY = y + (compact ? 37 : 44);
-  const barH = compact ? 18 : 22;
+  const hasCs = csFeats.length > 0;
+  const trackFeats = hasCs ? csFeats : thruFeats;
+  const maxSlots = Math.min(
+    4,
+    Math.max(1, ...trackFeats.map((sf) => getFeatureSlotInfo(grp, sf).slotCount))
+  );
+  const baseBarH = compact ? 18 : 22;
+  const barH = maxSlots >= 2 ? baseBarH + (maxSlots - 1) * 10 : baseBarH;
   const lengthMm = Math.max(1, Number(grp.length_mm || 1));
   const mapX = (offsetMm) => {
     const ratio = Math.max(0.04, Math.min(0.96, Number(offsetMm) / lengthMm));
     return barX + ratio * barW;
+  };
+  const mapSlotY = (sf) => {
+    const { crossDim, slotCount } = getFeatureSlotInfo(grp, sf);
+    if (slotCount < 2 || crossDim <= 0) return barY + barH / 2;
+    const ratioY = Math.max(0.18, Math.min(0.82, 0.5 - Number(sf.cross_offset_mm || 0) / crossDim));
+    return barY + ratioY * barH;
   };
 
   // Collect inline process tags to show on the title row (prevents directional confusion & overlap)
@@ -148,8 +200,14 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     : '';
   s += `<text x="${x + badgeR * 2 + 9}" y="${badgeCy}" dominant-baseline="central" font-size="${compact ? 13.5 : 15.5}" font-weight="700" fill="#0f172a">${esc(titleText)}${tagsSvg}</text>`;
 
-  // Profile bar rectangle
+  // Profile bar rectangle + subtle dashed slot track centerlines for multi-slot profiles
   s += `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6" rx="1"/>`;
+  if (maxSlots >= 2) {
+    for (let i = 0; i < maxSlots; i++) {
+      const sy = barY + ((i + 0.5) / maxSlots) * barH;
+      s += `<line x1="${barX + 2}" y1="${sy}" x2="${barX + barW - 2}" y2="${sy}" stroke="#cbd5e1" stroke-width="0.9" stroke-dasharray="3,2"/>`;
+    }
+  }
 
   // End tap arrows
   if (hasStartTap) {
@@ -182,37 +240,45 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     }
   }
 
-  // Main face countersunk holes (◎) + dimension leaders below bar
-  const drawnDimOffsets = [];
+  // Main face countersunk holes (◎) stratified by slot track + deduplicated dimension leaders
+  const rawDimEntries = [];
   for (const sf of csFeats) {
     const cx = mapX(sf.offset_mm);
-    const cy = barY + barH / 2;
-    s += `<circle cx="${cx}" cy="${cy}" r="6.5" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>`;
-    s += `<circle cx="${cx}" cy="${cy}" r="2.8" fill="#1d4ed8"/>`;
-    drawnDimOffsets.push({ cx, label: fmtHoleDist(sf, lengthMm), color: '#1e293b' });
+    const cy = mapSlotY(sf);
+    const rOuter = maxSlots >= 2 ? 5.2 : 6.5;
+    const rInner = maxSlots >= 2 ? 2.2 : 2.8;
+    s += `<circle cx="${cx}" cy="${cy}" r="${rOuter}" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>`;
+    s += `<circle cx="${cx}" cy="${cy}" r="${rInner}" fill="#1d4ed8"/>`;
+    rawDimEntries.push({ offsetMm: Number(sf.offset_mm), cx, label: fmtHoleDist(sf, lengthMm), color: '#1e293b' });
   }
 
-  // Orthogonal / standalone through-holes (o) along top edge
-  const hasCs = csFeats.length > 0;
+  // Through-holes (○): inside bar on slot lines when standalone, or stacked above bar when orthogonal to ◎
+  const thruTopCountByOffset = new Map();
   for (const sf of thruFeats) {
     const cx = mapX(sf.offset_mm);
-    const cy = barY - 8;
-    s += `<circle cx="${cx}" cy="${cy}" r="4" fill="#ffffff" stroke="#c2410c" stroke-width="1.5"/>`;
-    // Fallback: if this part has NO countersunk holes, still draw dimension leader for through-holes!
     if (!hasCs) {
-      drawnDimOffsets.push({ cx, label: fmtHoleDist(sf, lengthMm), color: '#c2410c' });
+      const cy = mapSlotY(sf);
+      s += `<circle cx="${cx}" cy="${cy}" r="${maxSlots >= 2 ? 4.2 : 4.6}" fill="#ffffff" stroke="#c2410c" stroke-width="1.5"/>`;
+      rawDimEntries.push({ offsetMm: Number(sf.offset_mm), cx, label: fmtHoleDist(sf, lengthMm), color: '#c2410c' });
+    } else {
+      const offKey = Number(sf.offset_mm).toFixed(1);
+      const stackIdx = thruTopCountByOffset.get(offKey) || 0;
+      thruTopCountByOffset.set(offKey, stackIdx + 1);
+      const cy = barY - 8 - stackIdx * 9;
+      s += `<circle cx="${cx}" cy="${cy}" r="4" fill="#ffffff" stroke="#c2410c" stroke-width="1.5"/>`;
     }
   }
 
-  // Draw dashed leader lines & mm distance labels below bar
-  drawnDimOffsets.sort((a, b) => a.cx - b.cx);
+  // Merge duplicate offsets (e.g. two slots at 500mm -> single leader "500mm ×2")
+  const drawnDimOffsets = mergeDimEntries(rawDimEntries).sort((a, b) => a.cx - b.cx);
   let lastLabelX = -999;
   for (const dim of drawnDimOffsets) {
-    const stagger = dim.cx - lastLabelX < 42 ? 12 : 0;
+    const stagger = dim.cx - lastLabelX < 46 ? 12 : 0;
     const ly = barY + barH + 18 + stagger;
     lastLabelX = dim.cx;
+    const text = dim.count > 1 ? `${dim.label} ×${dim.count}` : dim.label;
     s += `<line x1="${dim.cx}" y1="${barY + barH}" x2="${dim.cx}" y2="${ly - 9}" stroke="#64748b" stroke-width="1" stroke-dasharray="2.5,2.5"/>`;
-    s += `<text x="${dim.cx}" y="${ly}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${dim.color}">${esc(dim.label)}</text>`;
+    s += `<text x="${dim.cx}" y="${ly}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${dim.color}">${esc(text)}</text>`;
   }
 
   return s;
