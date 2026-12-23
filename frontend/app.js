@@ -5,7 +5,7 @@ import { PROJECT_SCHEMA_VERSION } from './core/constants.js';
 import { RULES_CONFIG, BOM_EXTRAS_DEFAULT } from './core/rules.js';
 import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
-import { compileMachining, getDefaultWhistleFaceCount } from './core/compiler.js';
+import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec } from './core/compiler.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
 
 // DOM elements
@@ -166,13 +166,15 @@ let currentPayload = null;
 let compileResult = null;
 function defaultOrderMeta() {
   const now = new Date();
+  const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   return {
     customer_name: '',
-    order_date: `${mm}/${dd}`,
-    profile_finish: '4040 银白',
+    order_date: `${yyyy}/${mm}/${dd}`,
+    profile_finish: '银白',
     sets: 1,
+    profile_name_overrides: {},
   };
 }
 
@@ -1882,10 +1884,41 @@ function normalizeExtraToCustom(list) {
 function renderBomModal() {
   const sets = Math.max(1, parseInt(orderMeta.sets, 10) || 1);
   const curFinish = String(orderMeta.profile_finish || '').trim();
-  const finishPresets = ['银白', '氧化黑', '工业本色'];
+  const finishPresets = ['银白', '氧化黑'];
   const finishChipsHtml = finishPresets
     .map((p) => `<button type="button" class="finish-chip${curFinish === p ? ' active' : ''}" data-finish-preset="${p}">${p}</button>`)
     .join('');
+
+  // Unique profile types in current model for custom display name overrides
+  const distinctTypesMap = new Map();
+  for (const p of currentPayload?.model?.profiles || []) {
+    const pt = String(p.profile_type || '未知型材');
+    if (!distinctTypesMap.has(pt)) {
+      distinctTypesMap.set(pt, {
+        profile_type: pt,
+        section_w: p.section_w,
+        section_h: p.section_h,
+      });
+    }
+  }
+  const overridesObj = orderMeta.profile_name_overrides || {};
+  const overrideItemsHtml = Array.from(distinctTypesMap.values())
+    .map((item) => {
+      const autoSpec = getProfileDisplaySpec(item, {});
+      const curVal = overridesObj[item.profile_type] !== undefined ? overridesObj[item.profile_type] : '';
+      const dimTag = `${Math.round(item.section_w)}×${Math.round(item.section_h)}`;
+      return `<label class="bom-override-item">
+        <span class="bom-override-tag">${dimTag}</span>
+        <input type="text" data-p-override="${item.profile_type}" value="${curVal}" placeholder="${autoSpec}" />
+      </label>`;
+    })
+    .join('');
+  const overridesBlockHtml = distinctTypesMap.size > 0
+    ? `<div class="bom-override-block">
+        <div class="bom-override-title">本图型材名称（可自定义，留空自动识别）</div>
+        <div class="bom-override-grid">${overrideItemsHtml}</div>
+      </div>`
+    : '';
 
   const derived = compileResult?.hardware_bom?.derived || [];
   const derivedRows = derived.length
@@ -1929,13 +1962,14 @@ function renderBomModal() {
       <div class="bom-section-title"><span>订单抬头信息</span></div>
       <div class="bom-order-grid">
         <label>客户名<input id="omCustomer" type="text" value="${orderMeta.customer_name || ''}" placeholder="如：阙先生" /></label>
-        <label>日期<input id="omDate" type="text" value="${orderMeta.order_date || ''}" placeholder="如：12/17" /></label>
+        <label>日期<input id="omDate" type="text" value="${orderMeta.order_date || ''}" placeholder="如：2026/12/24" /></label>
         <label>型材颜色 / 表面
           <input id="omFinish" type="text" value="${orderMeta.profile_finish || ''}" placeholder="银白" />
           <div class="finish-chips">${finishChipsHtml}</div>
         </label>
         <label>套数<input id="omSets" type="number" min="1" value="${sets}" /></label>
       </div>
+      ${overridesBlockHtml}
     </div>
 
     <div class="bom-section-card">
@@ -1977,6 +2011,18 @@ function renderBomModal() {
     btn.addEventListener('click', () => {
       pushHistory();
       orderMeta.profile_finish = btn.dataset.finishPreset;
+      refreshCompiled();
+    });
+  });
+
+  bomModalBodyEl.querySelectorAll('[data-p-override]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      pushHistory();
+      const key = inp.dataset.pOverride;
+      const val = inp.value.trim();
+      orderMeta.profile_name_overrides = orderMeta.profile_name_overrides || {};
+      if (val) orderMeta.profile_name_overrides[key] = val;
+      else delete orderMeta.profile_name_overrides[key];
       refreshCompiled();
     });
   });

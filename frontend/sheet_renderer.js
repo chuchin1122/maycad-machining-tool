@@ -7,6 +7,8 @@ const PAGE_W = 794;
 const PAGE_H = 1123;
 const FONT_FAMILY = "'Microsoft YaHei', 'SimHei', 'PingFang SC', sans-serif";
 
+import { getProfileDisplaySpec } from './core/compiler.js';
+
 function esc(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -43,7 +45,7 @@ function extractFinishColor(finish) {
   return stripped || '';
 }
 
-function buildCutGroupsBySpec(cutSummary, finish) {
+function buildCutGroupsBySpec(cutSummary, finish, profileNameOverrides = {}) {
   const colorSuffix = extractFinishColor(finish);
   const map = new Map();
   for (const row of cutSummary || []) {
@@ -51,7 +53,9 @@ function buildCutGroupsBySpec(cutSummary, finish) {
     if (!map.has(ptype)) {
       map.set(ptype, {
         profile_type: ptype,
-        series: shortSeries(ptype),
+        section_w: row.section_w,
+        section_h: row.section_h,
+        series: getProfileDisplaySpec(row, profileNameOverrides),
         rows: [],
         totalQty: 0,
         totalMm: 0,
@@ -65,17 +69,11 @@ function buildCutGroupsBySpec(cutSummary, finish) {
   }
 
   const groups = Array.from(map.values());
-  const isMulti = groups.length > 1;
   for (const grp of groups) {
     grp.rows.sort((a, b) => Number(a.length_mm) - Number(b.length_mm));
     grp.totalMeters = grp.totalMm / 1000.0;
-    if (!isMulti && finish) {
-      grp.title = finish;
-    } else if (colorSuffix) {
-      grp.title = `${grp.series} ${colorSuffix}`;
-    } else {
-      grp.title = grp.series;
-    }
+    // Unified title for both single-profile and mixed sheets: always include display spec + surface finish
+    grp.title = colorSuffix ? `${grp.series} ${colorSuffix}` : grp.series;
   }
   groups.sort((a, b) => a.series.localeCompare(b.series));
   return groups;
@@ -126,9 +124,9 @@ function mergeDimEntries(rawEntries) {
   return merged;
 }
 
-function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSeriesTag = false) {
+function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSeriesTag = false, profileNameOverrides = {}) {
   const lenText = fmtLength(grp.length_mm, unit);
-  const seriesPrefix = showSeriesTag ? `[${shortSeries(grp.profile_type)}] ` : '';
+  const seriesPrefix = showSeriesTag ? `[${getProfileDisplaySpec(grp, profileNameOverrides)}] ` : '';
   const titleText = `${seriesPrefix}${lenText} = ${grp.display_expr}`;
 
   const ef = grp.end_features || {};
@@ -361,7 +359,8 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   const sets = Math.max(1, Number(order.sets || 1));
   const customer = String(order.customer_name || '').trim();
   const dateStr = order.order_date || '';
-  const finish = String(order.profile_finish || '').trim() || '未指定型材';
+  const finish = String(order.profile_finish || '').trim() || '银白';
+  const nameOverrides = order.profile_name_overrides || {};
 
   const cutSummary = compiled.cut_summary || [];
   const derivedHw = compiled.hardware_bom?.derived || [];
@@ -420,7 +419,7 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
     svg += `<text x="34" y="52" dominant-baseline="central" font-size="24" font-weight="700" fill="#94a3b8">未填客户</text>`;
   }
   if (dateStr) {
-    svg += `<text x="594" y="52" text-anchor="end" dominant-baseline="central" font-size="25" font-weight="700" fill="#0f172a">${esc(dateStr)}</text>`;
+    svg += `<text x="594" y="52" text-anchor="end" dominant-baseline="central" font-size="${dateStr.length > 6 ? 21 : 25}" font-weight="700" fill="#0f172a">${esc(dateStr)}</text>`;
   }
   svg += `<rect x="618" y="30" width="142" height="44" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>`;
   svg += `<text x="689" y="52" text-anchor="middle" dominant-baseline="central" font-size="23" font-weight="800" fill="#1d4ed8">${sets} 套</text>`;
@@ -428,7 +427,7 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   svg += `<line x1="${splitX}" y1="88" x2="${splitX}" y2="${PAGE_H - 52}" stroke="#cbd5e1" stroke-width="1.2"/>`;
 
   // Left Column: Cut List (strictly grouped by profile_type, clean left-aligned headers)
-  const cutGroups = buildCutGroupsBySpec(cutSummary, finish);
+  const cutGroups = buildCutGroupsBySpec(cutSummary, finish, nameOverrides);
   let ly = 116;
   svg += `<text x="34" y="${ly}" font-size="14" font-weight="700" fill="#0f172a">一、型材下料（单位：${unit}）</text>`;
   ly += 10;
@@ -526,7 +525,7 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
     svg += `<text x="${rx}" y="${ry + 20}" font-size="12.5" fill="#64748b">当前暂无已标注加工件号，请先在 3D 视图中标注工艺。</text>`;
   } else {
     for (const grp of p1Groups) {
-      svg += renderPartDiagramSvg(grp, rx, ry, rw, unit, isCompactP1, isMixedTypes);
+      svg += renderPartDiagramSvg(grp, rx, ry, rw, unit, isCompactP1, isMixedTypes, nameOverrides);
       ry += p1SlotH;
       svg += `<line x1="${rx}" y1="${ry - (isCompactP1 ? 8 : 12)}" x2="${PAGE_W - 32}" y2="${ry - (isCompactP1 ? 8 : 12)}" stroke="#e2e8f0" stroke-width="1"/>`;
     }
@@ -562,7 +561,7 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
       const row = col === 0 ? idx : idx - contPerCol;
       const gx = col === 0 ? 34 : midX + 16;
       const gy = 88 + row * slotH;
-      psvg += renderPartDiagramSvg(grp, gx, gy, colW, unit, true, isMixedTypes);
+      psvg += renderPartDiagramSvg(grp, gx, gy, colW, unit, true, isMixedTypes, nameOverrides);
       psvg += `<line x1="${gx}" y1="${gy + slotH - 12}" x2="${gx + colW}" y2="${gy + slotH - 12}" stroke="#e2e8f0" stroke-width="1"/>`;
     });
 

@@ -3,6 +3,8 @@
  * Mirrors the 3-sheet structure of backend/export/excel_exporter.py.
  */
 
+import { getProfileDisplaySpec } from './compiler.js';
+
 function fmtCm(mm) {
   const cm = Math.round((Number(mm) / 10) * 100) / 100;
   return Number.isInteger(cm) ? String(cm) : `${cm}`;
@@ -32,6 +34,7 @@ export function exportExcelWorkbook(compiled, boundsMm, baseName = 'cut_list') {
   const customer = String(order.customer_name || '');
   const orderDate = String(order.order_date || '');
   const finish = String(order.profile_finish || '');
+  const nameOverrides = order.profile_name_overrides || {};
 
   let boundsStr = '';
   if (boundsMm && Array.isArray(boundsMm.size) && boundsMm.size.length === 3) {
@@ -49,9 +52,11 @@ export function exportExcelWorkbook(compiled, boundsMm, baseName = 'cut_list') {
     ['序号', '型材型号', '下料长度 (cm)', '下料长度 (mm)', '单套数量', '套数', '总数量', '数量表达式'],
   ];
   (compiled.cut_summary || []).forEach((r, idx) => {
+    const specLabel = getProfileDisplaySpec(r, nameOverrides);
+    const fullSpec = finish ? `${specLabel} ${finish}` : specLabel;
     cutRows.push([
       idx + 1,
-      r.profile_type || '',
+      fullSpec,
       fmtCm(r.length_mm),
       Math.round(Number(r.length_mm) * 10) / 10,
       r.per_set_qty,

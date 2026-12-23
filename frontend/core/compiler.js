@@ -5,6 +5,25 @@
 export const OPPOSITE_FACE = { A: 'C', C: 'A', B: 'D', D: 'B' };
 const ORTHOGONAL_GROUP = { A: 'AC', C: 'AC', B: 'BD', D: 'BD' };
 
+export function getProfileDisplaySpec(profileOrGroup, profileNameOverrides = {}) {
+  const key = String(profileOrGroup?.profile_type || '').trim();
+  const custom = key && profileNameOverrides && typeof profileNameOverrides === 'object'
+    ? String(profileNameOverrides[key] || '').trim()
+    : '';
+  if (custom) return custom;
+
+  const m = key.match(/(4040|3030|2020)/);
+  if (m) return m[1];
+  if (key && key !== '未知型材') return key;
+
+  const w = Math.round(Number(profileOrGroup?.section_w || 0));
+  const h = Math.round(Number(profileOrGroup?.section_h || 0));
+  if (w > 0 && h > 0) {
+    return `${Math.min(w, h)}${Math.max(w, h)}`;
+  }
+  return '未知型材';
+}
+
 function getBaseModule(sectionW, sectionH) {
   const rawBase = Math.min(sectionW, sectionH);
   for (const std of [20, 30, 40]) {
@@ -328,6 +347,10 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
     order_date: String(orderMeta?.order_date || ''),
     profile_finish: String(orderMeta?.profile_finish || ''),
     sets,
+    profile_name_overrides:
+      orderMeta?.profile_name_overrides && typeof orderMeta.profile_name_overrides === 'object'
+        ? { ...orderMeta.profile_name_overrides }
+        : {},
   };
 
   const processesCfg = rules.processes || {};
