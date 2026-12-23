@@ -129,6 +129,98 @@ function matchSourceConnectors(joints, profilesById, sourceConnectors) {
   return matchedIndices;
 }
 
+function getBaseModule(sectionW, sectionH) {
+  const rawBase = Math.min(sectionW, sectionH);
+  // Align to standard 20 / 30 / 40 series within ±1mm tolerance
+  for (const std of [20, 30, 40]) {
+    if (Math.abs(rawBase - std) <= 1.0) return std;
+  }
+  // Square multi-slot extrusions (e.g. 6060 -> 30mm 2x2, 8080 -> 40mm 2x2)
+  for (const std of [40, 30, 20]) {
+    if (rawBase >= std * 2 - 1.0 && Math.abs(rawBase / std - Math.round(rawBase / std)) <= 0.05) {
+      return std;
+    }
+  }
+  return rawBase;
+}
+
+function computeEndSlotGrid(srcProfile) {
+  const w = Number(srcProfile?.section_w || 0);
+  const h = Number(srcProfile?.section_h || 0);
+  const base = getBaseModule(w, h);
+  if (base <= 0) {
+    return { base: 40, countW: 1, countH: 1, slots: [{ index: 1, total: 1, ix: 0, iy: 0, du: 0, dv: 0 }] };
+  }
+  const countW = Math.max(1, Math.round(w / base));
+  const countH = Math.max(1, Math.round(h / base));
+  const total = countW * countH;
+  const slots = [];
+  let idx = 0;
+  for (let iy = 0; iy < countH; iy++) {
+    for (let ix = 0; ix < countW; ix++) {
+      idx += 1;
+      const du = ((ix + 0.5) / countW - 0.5) * w;
+      const dv = ((iy + 0.5) / countH - 0.5) * h;
+      slots.push({ index: idx, total, ix, iy, du, dv });
+    }
+  }
+  return { base, countW, countH, slots };
+}
+
+function expandMultiSlotJoints(baseJoints, profilesById) {
+  const faceMap = new Map(PROFILE_FACES.map((f) => [f[0], f]));
+  const expanded = [];
+
+  for (const j of baseJoints) {
+    const src = profilesById.get(j.src_profile_id);
+    const dst = profilesById.get(j.dst_profile_id);
+    const grid = computeEndSlotGrid(src);
+
+    if (!src || !dst || grid.slots.length <= 1) {
+      expanded.push({
+        ...j,
+        slot_index: 1,
+        slot_total: 1,
+        slot_ix: 0,
+        slot_iy: 0,
+        slot_base_mm: round(grid.base, 3),
+      });
+      continue;
+    }
+
+    const faceDef = faceMap.get(j.dst_face);
+    const [, normalAxisKey, normalSign, distDimKey, crossAxisKey] = faceDef;
+    const dstFaceNormal = scale(dst[normalAxisKey], normalSign);
+    const halfDist = dst[distDimKey] / 2.0;
+    const faceOrigin = add(dst.start_xyz, scale(dstFaceNormal, halfDist));
+
+    for (const slot of grid.slots) {
+      const slotPt = add(
+        add(j.contact_point_xyz, scale(src.axis_x, slot.du)),
+        scale(src.axis_z, slot.dv)
+      );
+      const relToFace = sub(slotPt, faceOrigin);
+      const slotDstOffset = dot(relToFace, dst.axis_y);
+      const slotDstCrossOffset = dot(relToFace, dst[crossAxisKey]);
+      expanded.push({
+        ...j,
+        joint_id: `${j.joint_id}-${slot.ix}-${slot.iy}`,
+        dst_offset_mm: round(slotDstOffset, 3),
+        dst_cross_offset_mm: round(slotDstCrossOffset, 3),
+        contact_point_xyz: roundVec(slotPt, 3),
+        slot_index: slot.index,
+        slot_total: slot.total,
+        slot_ix: slot.ix,
+        slot_iy: slot.iy,
+        slot_base_mm: round(grid.base, 3),
+        matched_source_connector: slot.index === 1 ? j.matched_source_connector : null,
+      });
+    }
+  }
+
+  return expanded.sort((a, b) => a.joint_id.localeCompare(b.joint_id));
+}
+
 export function detectJoints(model, tolMm = DEFAULT_JOINT_TOL_MM) {
   const profiles = model.profiles || [];
   const sourceConnectors = model.source_connectors || [];
@@ -238,6 +330,10 @@ export function detectJoints(model, tolMm = DEFAULT_JOINT_TOL_MM) {
   const matchedIndices = matchSourceConnectors(joints, profilesById, sourceConnectors);
   const unmatchedSourceConnectors = sourceConnectors.filter((c) => !matchedIndices.has(c.index));
   const matchedJointsCount = joints.filter((j) => j.matched_source_connector !== null).length;
+
+  // Expand rectangular/multi-slot profile ends (e.g. 2040/3060/4080/3090/40120/30120/8080)
+  // into independent annotatable slot-center hole nodes.
+  joints = expandMultiSlotJoints(joints, profilesById);
   const maxAbsGapMm = joints.reduce((m, j) => Math.max(m, Math.abs(j.gap_mm)), 0.0);
 
   return {
@@ -250,7 +346,7 @@ export function detectJoints(model, tolMm = DEFAULT_JOINT_TOL_MM) {
       matched_source_connectors: matchedJointsCount,
       total_source_connectors: sourceConnectors.length,
       unmatched_source_connectors: unmatchedSourceConnectors.length,
-      extra_unmatched_joints: joints.length - matchedJointsCount,
+      extra_unmatched_joints: Math.max(0, joints.length - matchedJointsCount),
       end_to_end_count: endToEnd.length,
       max_abs_gap_mm: round(maxAbsGapMm, 3),
       tol_mm: tolMm,

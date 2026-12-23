@@ -592,6 +592,8 @@ function isOuterEntryOccluded(joint, dstProfile) {
   const oppFace = OPP_FACE_MAP[joint.dst_face];
   for (const other of currentPayload?.joints || []) {
     if (other.joint_id === joint.joint_id) continue;
+    // Sibling slot holes on the same profile end do not occlude each other
+    if (other.src_profile_id === joint.src_profile_id && other.src_end === joint.src_end) continue;
     if (
       other.dst_profile_id === joint.dst_profile_id &&
       other.dst_face === oppFace &&
@@ -901,11 +903,21 @@ function rebuildJointAndAnnotationVisuals() {
   occludedJointIds.clear();
   if (!currentPayload) return;
 
-  // Small inner locating pin only (prevents corner/T-joint overlap!)
-  const visDotGeom = new THREE.SphereGeometry(5, 10, 8);
-  const ringGeom = new THREE.SphereGeometry(7, 10, 8);
+  // Base locating pin geometries cached per scaled radius (prevents multi-slot overlap)
+  const dotGeomCache = new Map();
+  const ringGeomCache = new Map();
+  const getScaledPinGeoms = (baseMm) => {
+    const r = Math.min(5, Math.max(2.6, Number(baseMm || 40) * 0.22));
+    const key = r.toFixed(2);
+    if (!dotGeomCache.has(key)) {
+      dotGeomCache.set(key, new THREE.SphereGeometry(r, 10, 8));
+      ringGeomCache.set(key, new THREE.SphereGeometry(r + 1.8, 10, 8));
+    }
+    return { visDotGeom: dotGeomCache.get(key), ringGeom: ringGeomCache.get(key) };
+  };
 
   for (const j of currentPayload.joints) {
+    const { visDotGeom, ringGeom } = getScaledPinGeoms(j.slot_base_mm);
     const ann = annotations[j.joint_id];
     const isSel = selectedJointIds.has(j.joint_id);
     const isHov = hoveredJointId === j.joint_id;
@@ -1468,11 +1480,12 @@ function renderInspector() {
             const color = proc ? rulesConfig?.processes?.[proc]?.color || '#06b6d4' : '#06b6d4';
             const srcP = getProfileById(j.src_profile_id);
             const dstP = getProfileById(j.dst_profile_id);
+            const slotLabel = j.slot_total > 1 ? ` · 孔${j.slot_index}/${j.slot_total}` : '';
             const yStr = `Y=${Math.round(j.contact_point_xyz[1])}`;
             return `<div class="list-item" data-pick-joint="${j.joint_id}">
               <div class="list-item-main">
                 <span class="color-dot" style="background:${color}"></span>
-                <span class="list-item-title">#${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}/${j.dst_face})</span>
+                <span class="list-item-title">#${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}/${j.dst_face})${slotLabel}</span>
               </div>
               <span class="list-item-meta">${yStr}</span>
             </div>`;
@@ -1765,8 +1778,9 @@ renderer.domElement.addEventListener('pointermove', (e) => {
       const srcP = getProfileById(j.src_profile_id);
       const dstP = getProfileById(j.dst_profile_id);
       const proc = annotations[j.joint_id]?.process;
+      const slotTag = j.slot_total > 1 ? ` [孔${j.slot_index}/${j.slot_total}]` : '';
       const occTag = occludedJointIds.has(j.joint_id) ? ' [内嵌/汇合位]' : '';
-      hoverTooltipEl.textContent = `${j.joint_id}: #${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}mm) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}mm 面${j.dst_face} @ ${j.dst_offset_mm.toFixed(1)}mm) [${proc ? getProcessLabel(proc) : '未标注'}]${occTag}`;
+      hoverTooltipEl.textContent = `${j.joint_id}: #${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}mm) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}mm 面${j.dst_face} @ ${j.dst_offset_mm.toFixed(1)}mm)${slotTag} [${proc ? getProcessLabel(proc) : '未标注'}]${occTag}`;
     } else {
       const p = hit.userData.data;
       hoverTooltipEl.textContent = `型材 #${p.id}: ${p.profile_type} (${p.length_mm.toFixed(0)}mm)`;
