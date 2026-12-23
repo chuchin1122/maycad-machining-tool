@@ -1,0 +1,2467 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/OrbitControls.js';
+import { buildSheetSvgPages, exportSvgStringToPng } from './sheet_renderer.js';
+import { PROJECT_SCHEMA_VERSION } from './core/constants.js';
+import { RULES_CONFIG, BOM_EXTRAS_DEFAULT } from './core/rules.js';
+import { parseSceneText, computeBounds } from './core/scene_parser.js';
+import { detectJoints } from './core/joint_detector.js';
+import { compileMachining } from './core/compiler.js';
+import { exportExcelWorkbook } from './core/excel_exporter.js';
+
+// DOM elements
+const viewportEl = document.getElementById('viewport');
+const recentDropdownEl = document.getElementById('recentDropdown');
+const recentDropdownBtnEl = document.getElementById('recentDropdownBtn');
+const recentDropdownLabelEl = document.getElementById('recentDropdownLabel');
+const recentDropdownMenuEl = document.getElementById('recentDropdownMenu');
+const fileInputEl = document.getElementById('fileInput');
+const btnResetView = document.getElementById('btnResetView');
+const btnToggleXray = document.getElementById('btnToggleXray');
+const btnToggleJoints = document.getElementById('btnToggleJoints');
+const btnUndo = document.getElementById('btnUndo');
+const btnRedo = document.getElementById('btnRedo');
+const btnBomModal = document.getElementById('btnBomModal');
+const btnExportProject = document.getElementById('btnExportProject');
+const projectInputEl = document.getElementById('projectInput');
+const statusTextEl = document.getElementById('statusText');
+const dropOverlayEl = document.getElementById('dropOverlay');
+const hoverTooltipEl = document.getElementById('hoverTooltip');
+const inspectorTitleEl = document.getElementById('inspectorTitle');
+const inspectorBodyEl = document.getElementById('inspectorBody');
+const btnClearSelection = document.getElementById('btnClearSelection');
+const bomModalEl = document.getElementById('bomModal');
+const bomModalBodyEl = document.getElementById('bomModalBody');
+const btnCloseBom = document.getElementById('btnCloseBom');
+const btnSheetModal = document.getElementById('btnSheetModal');
+const sheetModalEl = document.getElementById('sheetModal');
+const sheetPreviewHostEl = document.getElementById('sheetPreviewHost');
+const btnCloseSheet = document.getElementById('btnCloseSheet');
+const btnToggleSheetUnit = document.getElementById('btnToggleSheetUnit');
+const btnExportPng = document.getElementById('btnExportPng');
+const btnExportExcel = document.getElementById('btnExportExcel');
+const btnPrintSheet = document.getElementById('btnPrintSheet');
+const printMountEl = document.getElementById('printMount');
+const btnAssemblyMode = document.getElementById('btnAssemblyMode');
+const assemblyBarEl = document.getElementById('assemblyBar');
+const assemblyLabelCanvas = document.getElementById('assemblyLabelCanvas');
+const btnExportAssemblyPng = document.getElementById('btnExportAssemblyPng');
+const btnExitAssemblyMode = document.getElementById('btnExitAssemblyMode');
+const brushBarEl = document.getElementById('brushBar');
+const processBrushSlotsEl = document.getElementById('processBrushSlots');
+const brushHintEl = document.getElementById('brushHint');
+
+// Three.js scene (Y-up, mm)
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xedf1f6);
+
+const camera = new THREE.PerspectiveCamera(45, 1, 10, 50000);
+camera.position.set(1800, 1600, 2200);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  preserveDrawingBuffer: false,
+  powerPreference: 'default',
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+viewportEl.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.maxDistance = 20000;
+// MayCAD mouse bindings: Right = Rotate, Wheel = Zoom, Middle = Pan, Left = Select/Annotate
+controls.mouseButtons = {
+  LEFT: null,
+  MIDDLE: THREE.MOUSE.PAN,
+  RIGHT: THREE.MOUSE.ROTATE,
+};
+renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.72);
+dirLight1.position.set(2000, 3500, 2500);
+scene.add(dirLight1);
+const dirLight2 = new THREE.DirectionalLight(0xe0ecff, 0.38);
+dirLight2.position.set(-2000, 1200, -1800);
+scene.add(dirLight2);
+
+// Clean subtle horizontal ground cross-axes (no cluttered grid mesh)
+const groundAxesGroup = new THREE.Group();
+const refAxisLen = 1400;
+const xAxisLine = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-refAxisLen, 0, 0),
+    new THREE.Vector3(refAxisLen, 0, 0),
+  ]),
+  new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.45 })
+);
+const zAxisLine = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0, -refAxisLen),
+    new THREE.Vector3(0, 0, refAxisLen),
+  ]),
+  new THREE.LineBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.45 })
+);
+groundAxesGroup.add(xAxisLine, zAxisLine);
+scene.add(groundAxesGroup);
+const axesHelper = new THREE.AxesHelper(220);
+axesHelper.position.y = 2;
+scene.add(axesHelper);
+
+const profilesGroup = new THREE.Group();
+const jointsGroup = new THREE.Group();
+const annotationsGroup = new THREE.Group();
+const markerGroup = new THREE.Group();
+scene.add(profilesGroup, jointsGroup, annotationsGroup, markerGroup);
+
+// App state
+let rulesConfig = null;
+let bomExtrasConfig = null;
+let currentPayload = null;
+let compileResult = null;
+function defaultOrderMeta() {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return {
+    customer_name: '',
+    order_date: `${mm}/${dd}`,
+    profile_finish: '4040 银白',
+    sets: 1,
+  };
+}
+
+let annotations = {}; // { joint_id: { process, whistle_face_pair? } }
+let manualHoles = [];
+let orderMeta = defaultOrderMeta();
+let derivedOverrides = {}; // { key: { name?, spec?, spare_qty? } }
+let spareOverrides = {};
+let customItems = []; // [{ id, name, spec, unit, per_set_qty, multiply_by_sets, spare_qty }]
+let sheetUnit = 'cm';
+let lastSheetPages = [];
+let lastFrameSnapshotUrl = '';
+
+function captureCleanFrameSnapshot() {
+  if (!currentPayload?.summary?.bounds_mm) return '';
+  const bounds = currentPayload.summary.bounds_mm;
+  const minV = new THREE.Vector3(...bounds.min);
+  const maxV = new THREE.Vector3(...bounds.max);
+  const center = minV.clone().add(maxV).multiplyScalar(0.5);
+  const size = maxV.clone().sub(minV);
+
+  // Save state
+  const prevBg = scene.background;
+  const prevJointsVis = jointsGroup.visible;
+  const prevAnnVis = annotationsGroup.visible;
+  const prevMarkerVis = markerGroup.visible;
+  const prevGridVis = groundAxesGroup.visible;
+  const prevAxesVis = axesHelper.visible;
+  const prevXray = xrayEnabled;
+  const prevSize = new THREE.Vector2();
+  renderer.getSize(prevSize);
+  const prevPixelRatio = renderer.getPixelRatio();
+  const prevCamPos = camera.position.clone();
+  const prevCamAspect = camera.aspect;
+  const prevTarget = controls.target.clone();
+
+  try {
+    // Clean solid white-background frame shot
+    jointsGroup.visible = false;
+    annotationsGroup.visible = false;
+    markerGroup.visible = false;
+    groundAxesGroup.visible = false;
+    axesHelper.visible = false;
+    scene.background = new THREE.Color(0xffffff);
+    if (xrayEnabled) {
+      xrayEnabled = false;
+      updateProfileMaterials();
+    }
+
+    const snapW = 640;
+    const snapH = 520;
+    renderer.setPixelRatio(1);
+    renderer.setSize(snapW, snapH, false);
+
+    const snapCam = new THREE.PerspectiveCamera(40, snapW / snapH, 10, 50000);
+    const dir = new THREE.Vector3(0.9, 0.58, 1.15).normalize();
+    const maxDim = Math.max(size.x, size.y, size.z, 200);
+    const dist = (maxDim / (2 * Math.tan(THREE.MathUtils.degToRad(snapCam.fov) / 2))) * 1.28;
+    snapCam.position.copy(center).addScaledVector(dir, dist);
+    snapCam.lookAt(center);
+    snapCam.updateProjectionMatrix();
+
+    renderer.render(scene, snapCam);
+    return renderer.domElement.toDataURL('image/png');
+  } catch (err) {
+    console.warn('captureCleanFrameSnapshot failed:', err);
+    return '';
+  } finally {
+    scene.background = prevBg;
+    jointsGroup.visible = prevJointsVis;
+    annotationsGroup.visible = prevAnnVis;
+    markerGroup.visible = prevMarkerVis;
+    groundAxesGroup.visible = prevGridVis;
+    axesHelper.visible = prevAxesVis;
+    if (prevXray !== xrayEnabled) {
+      xrayEnabled = prevXray;
+      updateProfileMaterials();
+    }
+    renderer.setPixelRatio(prevPixelRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    camera.position.copy(prevCamPos);
+    camera.aspect = prevCamAspect;
+    camera.updateProjectionMatrix();
+    controls.target.copy(prevTarget);
+    controls.update();
+    renderer.render(scene, camera);
+  }
+}
+
+let undoStack = [];
+let redoStack = [];
+
+let activeBrush = 'inspect'; // 'inspect' | 'erase' | <process_key>
+let activeListTab = 'joints'; // 'joints' | 'profiles'
+let onlyUnannotated = false;
+
+let xrayEnabled = false;
+let jointsVisible = true;
+let assemblyMode = false;
+let asmLabelMode = 'length'; // 'length' | 'index'
+let asmUnit = 'cm'; // 'cm' | 'mm'
+let asmSize = 'md'; // 'sm' | 'md' | 'lg'
+let asmSavedState = null;
+
+const ASM_PALETTE = [
+  '#dc2626', '#2563eb', '#059669', '#d97706', '#7c3aed',
+  '#0891b2', '#be185d', '#4f46e5', '#65a30d', '#ea580c',
+];
+const CIRCLED_IDX = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫', '⑬', '⑭', '⑮', '⑯', '⑰', '⑱', '⑲', '⑳'];
+let profileMeshes = [];
+let pickableJointObjects = []; // hit spheres + outer arrows
+let visualByJointId = new Map(); // joint_id -> { dot, ring }
+let occludedJointIds = new Set();
+let hoveredJointId = null;
+let hoveredProfileId = null;
+let selectedProfileId = null;
+let selectedJointIds = new Set();
+
+const COLORS = {
+  profileDefault: 0xdde3ea,
+  profileHover: 0xbfdbfe,
+  profileHoverSrc: 0x7dd3fc,
+  profileHoverDst: 0xfde68a,
+  profileSelected: 0x3b82f6,
+  edgeDefault: 0x1f2937,
+  slotLine: 0x64748b,
+  jointUnannotated: 0x06b6d4, // Bright cyan so unannotated arrows pop clearly
+  jointOutline: 0xffffff,
+  jointHover: 0xfacc15,
+  jointSelected: 0xef4444,
+  manualHole: 0xd946ef,
+};
+
+function getProcessColor(processKey) {
+  const hex = rulesConfig?.processes?.[processKey]?.color;
+  if (typeof hex === 'string' && hex.startsWith('#')) {
+    return parseInt(hex.slice(1), 16);
+  }
+  return COLORS.jointUnannotated;
+}
+
+function getProcessLabel(processKey) {
+  return rulesConfig?.processes?.[processKey]?.label || processKey;
+}
+
+function snapshotState() {
+  return JSON.stringify({ annotations, manualHoles, orderMeta, derivedOverrides, spareOverrides, customItems });
+}
+
+function pushHistory() {
+  undoStack.push(snapshotState());
+  if (undoStack.length > 60) undoStack.shift();
+  redoStack = [];
+  updateUndoButtons();
+}
+
+function restoreSnapshot(snapStr) {
+  const s = JSON.parse(snapStr);
+  annotations = s.annotations || {};
+  manualHoles = s.manualHoles || [];
+  orderMeta = s.orderMeta || defaultOrderMeta();
+  derivedOverrides = s.derivedOverrides || {};
+  spareOverrides = s.spareOverrides || {};
+  customItems = s.customItems || [];
+  updateUndoButtons();
+  refreshCompiled();
+}
+
+function updateUndoButtons() {
+  btnUndo.disabled = undoStack.length === 0;
+  btnRedo.disabled = redoStack.length === 0;
+}
+
+function updateToggleButtons() {
+  btnToggleXray.classList.toggle('active', xrayEnabled);
+  btnToggleXray.textContent = xrayEnabled ? '半透明: 开' : '半透明: 关';
+  btnToggleJoints.classList.toggle('active', jointsVisible);
+  btnToggleJoints.textContent = jointsVisible ? '节点: 显示' : '节点: 隐藏';
+}
+
+function setActiveBrush(brush) {
+  activeBrush = brush;
+  brushBarEl.querySelectorAll('.brush-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.brush === brush);
+  });
+  if (brush === 'inspect') {
+    brushHintEl.textContent = '查看模式：点击节点或型材查看详情，或切换工艺画笔连续点击标注';
+  } else if (brush === 'erase') {
+    brushHintEl.textContent = '清除画笔：直接单击 3D 高亮节点或右侧清单行即可清除标注';
+  } else {
+    brushHintEl.textContent = `画笔 [${getProcessLabel(brush)}]：直接单击 3D 高亮节点或右侧清单行立即标注`;
+  }
+}
+
+function renderBrushButtons() {
+  processBrushSlotsEl.innerHTML = '';
+  for (const [key, def] of Object.entries(rulesConfig?.processes || {})) {
+    const btn = document.createElement('button');
+    btn.className = 'brush-btn';
+    btn.dataset.brush = key;
+    btn.innerHTML = `<span class="color-dot" style="background:${def.color};margin-right:0"></span>${def.label}`;
+    btn.addEventListener('click', () => setActiveBrush(key));
+    processBrushSlotsEl.appendChild(btn);
+  }
+  brushBarEl.querySelectorAll('[data-brush="inspect"], [data-brush="erase"]').forEach((btn) => {
+    btn.addEventListener('click', () => setActiveBrush(btn.dataset.brush));
+  });
+}
+
+function clearGroup(group) {
+  while (group.children.length > 0) {
+    const child = group.children.pop();
+    child.traverse((node) => {
+      if (node.geometry) node.geometry.dispose();
+      if (node.material) {
+        if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
+        else node.material.dispose();
+      }
+    });
+  }
+}
+
+function makeSlotLinesGeometry(w, len, h) {
+  const hx = w / 2 + 0.6;
+  const hz = h / 2 + 0.6;
+  const y0 = -len / 2;
+  const y1 = len / 2;
+  const pts = [
+    hx, y0, 0, hx, y1, 0,
+    -hx, y0, 0, -hx, y1, 0,
+    0, y0, hz, 0, y1, hz,
+    0, y0, -hz, 0, y1, -hz,
+  ];
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  return geom;
+}
+
+function makeStartZeroSprite() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#16a34a';
+  ctx.beginPath();
+  ctx.arc(64, 64, 52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 68px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('0', 64, 68);
+  const tex = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
+  sprite.scale.set(90, 90, 1);
+  sprite.renderOrder = 999;
+  return sprite;
+}
+
+function getProfileById(id) {
+  return currentPayload?.model?.profiles?.find((p) => p.id === id) || null;
+}
+
+function getFaceInfoOnProfile(profile, face) {
+  const ax = new THREE.Vector3(...profile.axis_x);
+  const ay = new THREE.Vector3(...profile.axis_y);
+  const az = new THREE.Vector3(...profile.axis_z);
+  const start = new THREE.Vector3(...profile.start_xyz);
+  if (face === 'A') return { normal: ax.clone(), halfDist: profile.section_w / 2, start, ay };
+  if (face === 'C') return { normal: ax.clone().negate(), halfDist: profile.section_w / 2, start, ay };
+  if (face === 'B') return { normal: az.clone(), halfDist: profile.section_h / 2, start, ay };
+  return { normal: az.clone().negate(), halfDist: profile.section_h / 2, start, ay };
+}
+
+const OPP_FACE_MAP = { A: 'C', C: 'A', B: 'D', D: 'B' };
+
+function isPointInsideProfileOBB(pt, profile, tol = 1.0) {
+  const sx = pt.x - profile.start_xyz[0];
+  const sy = pt.y - profile.start_xyz[1];
+  const sz = pt.z - profile.start_xyz[2];
+  const u = sx * profile.axis_x[0] + sy * profile.axis_x[1] + sz * profile.axis_x[2];
+  const v = sx * profile.axis_y[0] + sy * profile.axis_y[1] + sz * profile.axis_y[2];
+  const w = sx * profile.axis_z[0] + sy * profile.axis_z[1] + sz * profile.axis_z[2];
+  return (
+    Math.abs(u) <= profile.section_w / 2 + tol &&
+    v >= -tol &&
+    v <= profile.length_mm + tol &&
+    Math.abs(w) <= profile.section_h / 2 + tol
+  );
+}
+
+function inferDefaultFinish(model) {
+  const counts = {};
+  for (const p of model?.profiles || []) {
+    const pt = String(p.profile_type || '');
+    const m = pt.match(/(4040|3030|2020)/);
+    const series = m ? m[1] : `${Math.round(Math.min(p.section_w, p.section_h))}${Math.round(Math.max(p.section_w, p.section_h))}`;
+    counts[series] = (counts[series] || 0) + 1;
+  }
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || '4040';
+  return `${top} 银白`;
+}
+
+function profileVisualScale(profile) {
+  if (!profile) return 1.0;
+  return Math.max(0.5, Math.min(profile.section_w, profile.section_h) / 40);
+}
+
+function isOuterEntryOccluded(joint, dstProfile) {
+  const thickness = (joint.dst_face === 'A' || joint.dst_face === 'C')
+    ? dstProfile.section_w
+    : dstProfile.section_h;
+  const normal = new THREE.Vector3(...joint.normal_xyz).normalize();
+  const contact = new THREE.Vector3(...joint.contact_point_xyz);
+  const oppPoint = contact.clone().addScaledVector(normal, -thickness);
+
+  // Relative sampling distances so 2020 / 3030 / 4040 all detect occlusion accurately
+  const sample1 = oppPoint.clone().addScaledVector(normal, -thickness * 0.6);
+  const sample2 = oppPoint.clone().addScaledVector(normal, -thickness * 1.4);
+
+  for (const p of currentPayload?.model?.profiles || []) {
+    if (p.id === dstProfile.id) continue;
+    if (isPointInsideProfileOBB(sample1, p) || isPointInsideProfileOBB(sample2, p)) {
+      return true;
+    }
+  }
+
+  // Also flag opposing cross-joint seated directly on dst_opposite_face
+  const oppFace = OPP_FACE_MAP[joint.dst_face];
+  for (const other of currentPayload?.joints || []) {
+    if (other.joint_id === joint.joint_id) continue;
+    if (
+      other.dst_profile_id === joint.dst_profile_id &&
+      other.dst_face === oppFace &&
+      Math.abs(other.dst_offset_mm - joint.dst_offset_mm) < thickness * 0.625
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function applyLocalXray(group, isOccluded) {
+  if (!isOccluded) return;
+  group.traverse((node) => {
+    if (node.isMesh && node.material && node.material.visible !== false) {
+      node.material = node.material.clone();
+      node.material.depthTest = false;
+      node.material.transparent = true;
+      node.material.opacity = 0.88;
+      node.renderOrder = 920;
+    }
+  });
+}
+
+function buildRealisticScrew(joint, dstProfile, colorHex, isHighlighted, variant, isOccluded = false) {
+  // Build realistic 3D socket screw positioned on dst_opposite_face,
+  // head facing outward (-normal), threaded tip pointing inward (+normal) toward src end.
+  // variant: 'long' (socket-cap cup head, ~126mm) | 'short' (button head + elastic clip, ~88mm)
+  const thickness = (joint.dst_face === 'A' || joint.dst_face === 'C')
+    ? dstProfile.section_w
+    : dstProfile.section_h;
+  const normal = new THREE.Vector3(...joint.normal_xyz).normalize();
+  const contact = new THREE.Vector3(...joint.contact_point_xyz);
+  const oppPoint = contact.clone().addScaledVector(normal, -thickness);
+
+  const hoverGap = 6;
+  const group = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: isHighlighted ? colorHex : 0x000000,
+    emissiveIntensity: isHighlighted ? 0.35 : 0.0,
+    metalness: 0.35,
+    roughness: 0.32,
+  });
+  const threadMat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: isHighlighted ? colorHex : 0x000000,
+    emissiveIntensity: isHighlighted ? 0.25 : 0.0,
+    metalness: 0.45,
+    roughness: 0.45,
+  });
+  // Dark hex recess stays dark regardless of hover/selection highlight
+  const hexMat = new THREE.MeshBasicMaterial({ color: 0x111827 });
+  const edgeMat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78 });
+
+  const pickables = [];
+  const bind = (mesh) => {
+    mesh.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+    group.add(mesh);
+    pickables.push(mesh);
+    return mesh;
+  };
+
+  let totalLen = 84;
+
+  if (variant === 'long') {
+    totalLen = 84;
+    // Cup head (圆柱头): r=18, h=16 (y: 0..16)
+    const headGeom = new THREE.CylinderGeometry(18, 18, 16, 24);
+    const head = bind(new THREE.Mesh(headGeom, bodyMat));
+    head.position.y = 8;
+    head.add(new THREE.LineSegments(new THREE.EdgesGeometry(headGeom, 25), edgeMat));
+
+    // Inner hex recess protruding 0.8mm past y=0 to avoid z-fighting
+    const hex = new THREE.Mesh(new THREE.CylinderGeometry(9.5, 9.5, 2, 6), hexMat);
+    hex.position.y = 0.2;
+    group.add(hex);
+
+    // Long threaded shaft: r=10, len=64 (y: 16..80)
+    const shaft = bind(new THREE.Mesh(new THREE.CylinderGeometry(10, 10, 64, 18), bodyMat));
+    shaft.position.y = 48;
+
+    // 5 thread rings evenly spaced along shaft
+    const ringGeom = new THREE.TorusGeometry(10.2, 1.2, 6, 18);
+    ringGeom.rotateX(Math.PI / 2);
+    for (let i = 0; i < 5; i++) {
+      const y = 24 + (i * 48) / 4;
+      const ring = new THREE.Mesh(ringGeom, threadMat);
+      ring.position.y = y;
+      group.add(ring);
+    }
+
+    // 4mm tip chamfer (y: 80..84)
+    const tip = bind(new THREE.Mesh(new THREE.CylinderGeometry(7, 10, 4, 18), bodyMat));
+    tip.position.y = 82;
+  } else {
+    totalLen = 58;
+    // Button head (半圆头/蘑菇头): dome facing -Y outward, base at y=13
+    const domeGeom = new THREE.SphereGeometry(20, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+    const dome = bind(new THREE.Mesh(domeGeom, bodyMat));
+    dome.rotation.x = Math.PI;
+    dome.scale.set(1, 0.65, 1);
+    dome.position.y = 13;
+
+    // Dark hex recess protruding slightly at dome apex (y≈0)
+    const hex = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 8.5, 2.2, 6), hexMat);
+    hex.position.y = 0.3;
+    group.add(hex);
+
+    // Elastic fastener clip right under the button head base
+    const clipMat = new THREE.MeshStandardMaterial({
+      color: isHighlighted ? 0xfbbf24 : 0x475569,
+      metalness: 0.5,
+      roughness: 0.4,
+    });
+    const plateGeom = new THREE.BoxGeometry(28, 3.5, 18);
+    const plate = bind(new THREE.Mesh(plateGeom, clipMat));
+    plate.position.y = 14.75;
+    plate.add(new THREE.LineSegments(new THREE.EdgesGeometry(plateGeom), edgeMat));
+
+    // Bent side tabs echoing the elastic fastener ears
+    const tabGeom = new THREE.BoxGeometry(3.2, 8.5, 14);
+    for (const sx of [-1, 1]) {
+      const tab = bind(new THREE.Mesh(tabGeom, clipMat));
+      tab.position.set(sx * 13.4, 19.6, 0);
+      tab.rotation.z = sx * -0.14;
+    }
+
+    // Short threaded shaft: r=9.5, len=42 (y: 13..55)
+    const shaft = bind(new THREE.Mesh(new THREE.CylinderGeometry(9.5, 9.5, 42, 18), bodyMat));
+    shaft.position.y = 34;
+
+    // 3 thread rings evenly spaced along shaft
+    const ringGeom = new THREE.TorusGeometry(9.7, 1.2, 6, 18);
+    ringGeom.rotateX(Math.PI / 2);
+    for (let i = 0; i < 3; i++) {
+      const y = 25 + (i * 22) / 2;
+      const ring = new THREE.Mesh(ringGeom, threadMat);
+      ring.position.y = y;
+      group.add(ring);
+    }
+
+    // 3mm tip chamfer (y: 55..58)
+    const tip = bind(new THREE.Mesh(new THREE.CylinderGeometry(6.5, 9.5, 3, 18), bodyMat));
+    tip.position.y = 56.5;
+  }
+
+  // Transparent cylinder collider covering the entire screw assembly
+  const hitCyl = new THREE.Mesh(
+    new THREE.CylinderGeometry(26, 26, totalLen + 12, 10),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  hitCyl.position.y = totalLen / 2;
+  hitCyl.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+  group.add(hitCyl);
+  pickables.unshift(hitCyl);
+
+  const sc = profileVisualScale(dstProfile);
+  const tailPos = oppPoint.clone().addScaledVector(normal, -(totalLen * sc + hoverGap * sc));
+  group.scale.setScalar(sc);
+  group.position.copy(tailPos);
+  group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+  applyLocalXray(group, isOccluded);
+
+  return { group, pickables };
+}
+
+function buildOuterArrow(joint, dstProfile, colorHex, isHighlighted, isOccluded = false) {
+  // Subtle clickable outer stub arrow used for unannotated joints only
+  const thickness = (joint.dst_face === 'A' || joint.dst_face === 'C')
+    ? dstProfile.section_w
+    : dstProfile.section_h;
+  const normal = new THREE.Vector3(...joint.normal_xyz).normalize();
+  const contact = new THREE.Vector3(...joint.contact_point_xyz);
+  const oppPoint = contact.clone().addScaledVector(normal, -thickness);
+
+  const arrowLen = 85;
+  const hoverGap = 8;
+  const shaftLen = 52;
+  const coneLen = 33;
+  const shaftRadius = isHighlighted ? 10 : 7.5;
+  const coneRadius = isHighlighted ? 23 : 18;
+  const hitRadius = 28;
+
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: isHighlighted ? colorHex : 0x000000,
+    emissiveIntensity: isHighlighted ? 0.35 : 0.0,
+    roughness: 0.3,
+    transparent: true,
+    opacity: 0.9,
+  });
+
+  const pickables = [];
+
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(shaftRadius, shaftRadius, shaftLen, 12), mat);
+  shaft.position.y = shaftLen / 2;
+  shaft.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+  group.add(shaft);
+  pickables.push(shaft);
+
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(coneRadius, coneLen, 14), mat);
+  cone.position.y = shaftLen + coneLen / 2;
+  cone.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+  group.add(cone);
+  pickables.push(cone);
+
+  const hitCyl = new THREE.Mesh(
+    new THREE.CylinderGeometry(hitRadius, hitRadius, arrowLen + 18, 10),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  hitCyl.position.y = arrowLen / 2;
+  hitCyl.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+  group.add(hitCyl);
+  pickables.unshift(hitCyl);
+
+  const sc = profileVisualScale(dstProfile);
+  const tailPos = oppPoint.clone().addScaledVector(normal, -(arrowLen * sc + hoverGap * sc));
+  group.scale.setScalar(sc);
+  group.position.copy(tailPos);
+  group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+  applyLocalXray(group, isOccluded);
+
+  return { group, pickables };
+}
+
+function buildWhistleMarkerAssembly(worldPos, normal, colorHex, isHighlighted, joint, sc = 1.0) {
+  const group = new THREE.Group();
+  const n = normal.clone().normalize();
+  group.position.copy(worldPos);
+  group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+  group.scale.setScalar(sc);
+
+  const radius = isHighlighted ? 17 : 15;
+  const tube = isHighlighted ? 4.8 : 4.2;
+
+  // Bold unlit torus ring
+  const torus = new THREE.Mesh(
+    new THREE.TorusGeometry(radius, tube, 12, 24),
+    new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false })
+  );
+  torus.renderOrder = 912;
+  torus.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+  group.add(torus);
+
+  // Crisp white outer outline ring
+  const outline = new THREE.Mesh(
+    new THREE.TorusGeometry(radius + tube * 0.85, 1.5, 8, 24),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })
+  );
+  outline.renderOrder = 911;
+  group.add(outline);
+
+  // Translucent inner fill disc for high visibility from panoramic angles
+  const disc = new THREE.Mesh(
+    new THREE.CircleGeometry(radius - tube * 0.4, 24),
+    new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: isHighlighted ? 0.55 : 0.35,
+      side: THREE.DoubleSide,
+      depthTest: false,
+    })
+  );
+  disc.renderOrder = 910;
+  group.add(disc);
+
+  // Generous invisible click sphere
+  const hitSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(26, 10, 8),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
+  hitSphere.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+  group.add(hitSphere);
+
+  return { group, pickables: [hitSphere, torus] };
+}
+
+function buildSideMarkerRing(worldPos, normal, colorHex, radius = 14) {
+  const geom = new THREE.TorusGeometry(radius, 3.6, 10, 20);
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex, depthTest: false });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.position.copy(worldPos);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal.clone().normalize());
+  mesh.renderOrder = 910;
+  return mesh;
+}
+
+function updateJointHoverScale() {
+  for (const [jid, vis] of visualByJointId.entries()) {
+    const isSel = selectedJointIds.has(jid);
+    const isHov = hoveredJointId === jid;
+    const s = isSel ? 1.45 : isHov ? 1.32 : 1.0;
+    vis.dot.scale.set(s, s, s);
+    vis.ring.scale.set(s, s, s);
+    const color = isSel ? COLORS.jointSelected : isHov ? COLORS.jointHover : vis.baseColor;
+    vis.dot.material.color.setHex(color);
+  }
+}
+
+function rebuildJointAndAnnotationVisuals() {
+  clearGroup(jointsGroup);
+  clearGroup(annotationsGroup);
+  pickableJointObjects = [];
+  visualByJointId.clear();
+  occludedJointIds.clear();
+  if (!currentPayload) return;
+
+  // Small inner locating pin only (prevents corner/T-joint overlap!)
+  const visDotGeom = new THREE.SphereGeometry(5, 10, 8);
+  const ringGeom = new THREE.SphereGeometry(7, 10, 8);
+
+  for (const j of currentPayload.joints) {
+    const ann = annotations[j.joint_id];
+    const isSel = selectedJointIds.has(j.joint_id);
+    const isHov = hoveredJointId === j.joint_id;
+    const processKey = ann?.process || null;
+    const baseColor = processKey ? getProcessColor(processKey) : COLORS.jointUnannotated;
+    const displayColor = isSel ? COLORS.jointSelected : isHov ? COLORS.jointHover : baseColor;
+
+    // 1. Subtle white outline + tiny locating dot at seam center
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: COLORS.jointOutline,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.75,
+    });
+    const ring = new THREE.Mesh(ringGeom, ringMat);
+    ring.position.set(...j.contact_point_xyz);
+    ring.renderOrder = 899;
+    jointsGroup.add(ring);
+
+    const dotMat = new THREE.MeshBasicMaterial({
+      color: displayColor,
+      depthTest: false,
+      transparent: true,
+      opacity: processKey ? 0.92 : 0.72,
+    });
+    const dot = new THREE.Mesh(visDotGeom, dotMat);
+    dot.position.set(...j.contact_point_xyz);
+    dot.renderOrder = 900;
+    jointsGroup.add(dot);
+
+    visualByJointId.set(j.joint_id, { dot, ring, baseColor });
+
+    // 2. Primary pickable target = realistic 3D screw (or paired whistle rings / unannotated stub arrow)
+    const dstP = getProfileById(j.dst_profile_id);
+    const isOccluded = dstP ? isOuterEntryOccluded(j, dstP) : false;
+    if (isOccluded) occludedJointIds.add(j.joint_id);
+
+    if (processKey === 'countersunk_long_screw') {
+      if (dstP) {
+        const { group, pickables } = buildRealisticScrew(j, dstP, baseColor, isSel || isHov, 'long', isOccluded);
+        annotationsGroup.add(group);
+        pickableJointObjects.push(...pickables);
+      }
+    } else if (processKey === 'through_short_screw_fastener') {
+      if (dstP) {
+        const { group, pickables } = buildRealisticScrew(j, dstP, baseColor, isSel || isHov, 'short', isOccluded);
+        annotationsGroup.add(group);
+        pickableJointObjects.push(...pickables);
+      }
+    } else if (processKey === 'double_whistle_hole') {
+      const srcP = getProfileById(j.src_profile_id);
+      if (srcP) {
+        const pairStr = ann.whistle_face_pair || rulesConfig?.processes?.double_whistle_hole?.default_face_pair || 'A+C';
+        const faces = pairStr.split('+');
+        const distEnd = rulesConfig?.profiles?.[srcP.profile_type]?.double_whistle_hole?.whistle_hole?.dist_from_end_mm
+          ?? rulesConfig?.profiles?.default?.double_whistle_hole?.whistle_hole?.dist_from_end_mm
+          ?? 33.0;
+        const off = j.src_end === 'start' ? distEnd : srcP.length_mm - distEnd;
+        const ringColor = isSel ? 0xfacc15 : isHov ? 0x86efac : 0x22c55e;
+        const wScale = profileVisualScale(srcP);
+        const ringCenters = [];
+        for (const f of faces) {
+          const fi = getFaceInfoOnProfile(srcP, f.trim());
+          const pos = fi.start.clone().addScaledVector(fi.ay, off).addScaledVector(fi.normal, fi.halfDist + 3.0);
+          ringCenters.push(pos);
+          const { group, pickables } = buildWhistleMarkerAssembly(pos, fi.normal, ringColor, isSel || isHov, j, wScale);
+          annotationsGroup.add(group);
+          pickableJointObjects.push(...pickables);
+        }
+        // Thin bright green connector line between paired whistle holes (visible through profiles)
+        if (ringCenters.length === 2) {
+          const lineGeom = new THREE.BufferGeometry().setFromPoints(ringCenters);
+          const lineMat = new THREE.LineBasicMaterial({
+            color: ringColor,
+            depthTest: false,
+            transparent: true,
+            opacity: 0.9,
+          });
+          const linkLine = new THREE.Line(lineGeom, lineMat);
+          linkLine.renderOrder = 909;
+          annotationsGroup.add(linkLine);
+        }
+      }
+    } else if (dstP) {
+      // Subtle clickable outer stub arrow on dst_opposite_face for unannotated joints
+      const { group, pickables } = buildOuterArrow(j, dstP, displayColor, isSel || isHov, isOccluded);
+      jointsGroup.add(group);
+      pickableJointObjects.push(...pickables);
+    }
+  }
+
+  // Manual hole markers (magenta rings; whistle_hole automatically shows paired opposite face)
+  for (const mh of manualHoles) {
+    const p = getProfileById(mh.profile_id);
+    if (!p) continue;
+    const oppMap = { A: 'C', C: 'A', B: 'D', D: 'B' };
+    const facesToDraw = mh.op_type === 'whistle_hole' ? [mh.face, oppMap[mh.face]] : [mh.face];
+    for (const f of facesToDraw) {
+      const fi = getFaceInfoOnProfile(p, f);
+      const pos = fi.start.clone().addScaledVector(fi.ay, Number(mh.offset_mm)).addScaledVector(fi.normal, fi.halfDist + 2.5);
+      annotationsGroup.add(buildSideMarkerRing(pos, fi.normal, COLORS.manualHole, 15));
+    }
+  }
+
+  updateJointHoverScale();
+  const showMarkers = jointsVisible && !assemblyMode;
+  jointsGroup.visible = showMarkers;
+  annotationsGroup.visible = showMarkers;
+}
+
+function buildSceneFromPayload(payload, resetCamera = true) {
+  currentPayload = payload;
+  selectedProfileId = null;
+  selectedJointIds.clear();
+  hoveredJointId = null;
+  hoveredProfileId = null;
+  profileMeshes = [];
+  clearGroup(profilesGroup);
+  clearGroup(markerGroup);
+
+  for (const p of payload.model.profiles) {
+    const geom = new THREE.BoxGeometry(p.section_w, p.length_mm, p.section_h);
+    const mat = new THREE.MeshStandardMaterial({
+      color: COLORS.profileDefault,
+      metalness: 0.15,
+      roughness: 0.62,
+      transparent: xrayEnabled,
+      opacity: xrayEnabled ? 0.28 : 1.0,
+      depthWrite: !xrayEnabled,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
+    });
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.userData = { kind: 'profile', id: p.id, data: p };
+
+    mesh.add(
+      new THREE.LineSegments(
+        new THREE.EdgesGeometry(geom),
+        new THREE.LineBasicMaterial({ color: COLORS.edgeDefault, transparent: true, opacity: xrayEnabled ? 0.55 : 0.95 })
+      )
+    );
+    mesh.add(
+      new THREE.LineSegments(
+        makeSlotLinesGeometry(p.section_w, p.length_mm, p.section_h),
+        new THREE.LineBasicMaterial({ color: COLORS.slotLine, transparent: true, opacity: xrayEnabled ? 0.3 : 0.6 })
+      )
+    );
+
+    const cx = (p.start_xyz[0] + p.end_xyz[0]) / 2;
+    const cy = (p.start_xyz[1] + p.end_xyz[1]) / 2;
+    const cz = (p.start_xyz[2] + p.end_xyz[2]) / 2;
+    const basis = new THREE.Matrix4().makeBasis(
+      new THREE.Vector3(...p.axis_x),
+      new THREE.Vector3(...p.axis_y),
+      new THREE.Vector3(...p.axis_z)
+    );
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(basis);
+    mesh.matrix.setPosition(cx, cy, cz);
+
+    profilesGroup.add(mesh);
+    profileMeshes.push(mesh);
+  }
+
+  if (resetCamera) fitCameraToBounds(payload.summary.bounds_mm);
+  updateProfileMaterials();
+  refreshCompiled();
+}
+
+function fitCameraToBounds(bounds) {
+  if (!bounds) return;
+  const minV = new THREE.Vector3(...bounds.min);
+  const maxV = new THREE.Vector3(...bounds.max);
+  const center = minV.clone().add(maxV).multiplyScalar(0.5);
+  const size = maxV.clone().sub(minV);
+  const maxDim = Math.max(size.x, size.y, size.z, 200);
+  const fovRad = THREE.MathUtils.degToRad(camera.fov);
+  const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.42;
+  const dir = new THREE.Vector3(0.95, 0.55, 1.15).normalize();
+  camera.position.copy(center).addScaledVector(dir, dist);
+  camera.near = 10;
+  camera.far = 50000;
+  camera.updateProjectionMatrix();
+  controls.target.copy(center);
+  controls.update();
+  groundAxesGroup.position.set(center.x, 0, center.z);
+}
+
+function focusOnPoint(xyz) {
+  const target = new THREE.Vector3(...xyz);
+  const offset = camera.position.clone().sub(controls.target).normalize().multiplyScalar(Math.min(1200, camera.position.distanceTo(controls.target)));
+  controls.target.copy(target);
+  camera.position.copy(target).add(offset);
+  controls.update();
+}
+
+function updateStartMarker() {
+  clearGroup(markerGroup);
+  if (!selectedProfileId || !currentPayload) return;
+  const p = getProfileById(selectedProfileId);
+  if (!p) return;
+  const dot = new THREE.Mesh(
+    new THREE.SphereGeometry(20, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x16a34a, depthTest: false })
+  );
+  dot.position.set(...p.start_xyz);
+  dot.renderOrder = 998;
+  markerGroup.add(dot);
+  const sprite = makeStartZeroSprite();
+  sprite.position.set(p.start_xyz[0], p.start_xyz[1] + 55, p.start_xyz[2]);
+  markerGroup.add(sprite);
+}
+
+function updateProfileMaterials() {
+  const hoveredJoint = hoveredJointId && currentPayload
+    ? currentPayload.joints.find((j) => j.joint_id === hoveredJointId)
+    : null;
+
+  for (const m of profileMeshes) {
+    const pid = m.userData.id;
+    const isSel = selectedProfileId === pid;
+    const isHov = hoveredProfileId === pid;
+    const isHovSrc = hoveredJoint && hoveredJoint.src_profile_id === pid;
+    const isHovDst = hoveredJoint && hoveredJoint.dst_profile_id === pid;
+    const color = isSel
+      ? COLORS.profileSelected
+      : isHovSrc
+      ? COLORS.profileHoverSrc
+      : isHovDst
+      ? COLORS.profileHoverDst
+      : isHov
+      ? COLORS.profileHover
+      : COLORS.profileDefault;
+    m.material.color.setHex(color);
+    m.material.transparent = xrayEnabled;
+    m.material.opacity = xrayEnabled ? (isSel || isHovSrc || isHovDst ? 0.55 : 0.28) : 1.0;
+    m.material.depthWrite = !xrayEnabled;
+    m.material.needsUpdate = true;
+    m.children.forEach((child, idx) => {
+      if (child.material) {
+        child.material.transparent = true;
+        child.material.opacity = xrayEnabled ? (idx === 0 ? 0.55 : 0.3) : (idx === 0 ? 0.95 : 0.6);
+      }
+    });
+  }
+  updateStartMarker();
+}
+
+function buildCompileRequestBody() {
+  return {
+    model: currentPayload.model,
+    joints: currentPayload.joints,
+    annotations,
+    manual_holes: manualHoles,
+    order_meta: orderMeta,
+    bom_extras: {
+      spare_overrides: spareOverrides,
+      derived_overrides: derivedOverrides,
+      custom_items: customItems,
+    },
+  };
+}
+
+function refreshCompiled() {
+  if (!currentPayload) return;
+  rebuildJointAndAnnotationVisuals();
+  try {
+    compileResult = compileMachining(
+      currentPayload.model,
+      currentPayload.joints,
+      annotations,
+      manualHoles,
+      rulesConfig,
+      {
+        spare_defaults: bomExtrasConfig?.spare_defaults || {},
+        spare_overrides: spareOverrides,
+        derived_overrides: derivedOverrides,
+        custom_items: customItems,
+      },
+      orderMeta
+    );
+    const st = compileResult.stats;
+    statusTextEl.textContent = `${currentPayload.summary.source_file} | 已标 ${st.annotated_joints}/${st.total_joints} | ${orderMeta.sets}套 | 冲突 ${st.conflict_count}`;
+  } catch (err) {
+    showStatusError(`编译失败: ${err.message}`);
+  }
+  renderInspector();
+  if (!bomModalEl.classList.contains('hidden')) renderBomModal();
+  if (!sheetModalEl.classList.contains('hidden')) renderSheetPreview();
+}
+
+function applyProcessToJoints(jointIdList, processKey) {
+  if (!jointIdList.length) return;
+  pushHistory();
+  for (const jid of jointIdList) {
+    if (!processKey) {
+      delete annotations[jid];
+    } else if (processKey === 'double_whistle_hole') {
+      const existing = annotations[jid]?.whistle_face_pair;
+      annotations[jid] = {
+        process: processKey,
+        whistle_face_pair: existing || rulesConfig?.processes?.double_whistle_hole?.default_face_pair || 'A+C',
+      };
+    } else {
+      annotations[jid] = { process: processKey };
+    }
+  }
+  refreshCompiled();
+}
+
+function kvRow(k, v) {
+  return `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`;
+}
+
+function renderInspector() {
+  if (!currentPayload) {
+    inspectorTitleEl.textContent = '模型摘要';
+    btnClearSelection.classList.add('hidden');
+    inspectorBodyEl.innerHTML = '<p class="muted">请选择样本或上传 .scene 文件。</p>';
+    return;
+  }
+
+  // Joint(s) selected
+  if (selectedJointIds.size > 0) {
+    btnClearSelection.classList.remove('hidden');
+    const ids = Array.from(selectedJointIds);
+    inspectorTitleEl.textContent = ids.length === 1 ? '连接节点标注' : `批量标注 (${ids.length} 节点)`;
+
+    const processBtns = Object.entries(rulesConfig?.processes || {})
+      .map(([key, def]) => {
+        const isCurrent = ids.length === 1 && annotations[ids[0]]?.process === key;
+        return `<button class="btn btn-block ${isCurrent ? 'active' : ''}" data-proc="${key}">
+          <span><span class="color-dot" style="background:${def.color}"></span>${def.label}</span>
+          <span class="muted">${def.short_code || ''}</span>
+        </button>`;
+      })
+      .join('');
+
+    let whistleSwitchHtml = '';
+    if (ids.some((id) => annotations[id]?.process === 'double_whistle_hole')) {
+      const curPair = ids.length === 1 ? (annotations[ids[0]]?.whistle_face_pair || 'A+C') : '切换';
+      whistleSwitchHtml = `<button id="btnRotateWhistle" class="btn btn-block"><span>旋转 90° 切换口哨孔面</span><span class="tag tag-ok">${curPair}</span></button>`;
+    }
+
+    let detailHtml = '';
+    if (ids.length === 1) {
+      const j = currentPayload.joints.find((x) => x.joint_id === ids[0]);
+      if (j) {
+        const mc = j.matched_source_connector;
+        const srcP = getProfileById(j.src_profile_id);
+        const dstP = getProfileById(j.dst_profile_id);
+        detailHtml = `
+          <div class="kv-section">
+            <div class="kv-title">节点详情</div>
+            ${kvRow('ID', j.joint_id)}
+            ${kvRow('源 (src)', `#${j.src_profile_id} (${srcP ? Math.round(srcP.length_mm) + 'mm ' : ''}${j.src_end})`)}
+            ${kvRow('目标 (dst)', `#${j.dst_profile_id} (${dstP ? Math.round(dstP.length_mm) + 'mm ' : ''}面 ${j.dst_face})`)}
+            ${kvRow('偏移 offset', `${j.dst_offset_mm.toFixed(2)} mm`)}
+            ${kvRow('间隙 gap', `${j.gap_mm.toFixed(3)} mm`)}
+            ${kvRow('源连接件', mc ? `<span class="tag tag-ok">${mc.connector_model}</span>` : '<span class="tag tag-warn">未命中</span>')}
+          </div>`;
+      }
+    }
+
+    inspectorBodyEl.innerHTML = `
+      ${detailHtml}
+      <div class="kv-section">
+        <div class="kv-title">选择加工工艺</div>
+        ${processBtns}
+        ${whistleSwitchHtml}
+        <button class="btn btn-block btn-danger" data-proc=""><span>取消标注</span><span>×</span></button>
+      </div>
+      <div class="kv-section">
+        <div class="kv-title">快捷批量</div>
+        <button id="btnApplyUnannotated" class="btn btn-block"><span>将当前工艺套用至所有未标注节点</span></button>
+      </div>
+    `;
+
+    inspectorBodyEl.querySelectorAll('[data-proc]').forEach((btn) => {
+      btn.addEventListener('click', () => applyProcessToJoints(ids, btn.dataset.proc));
+    });
+    const rotBtn = document.getElementById('btnRotateWhistle');
+    if (rotBtn) {
+      rotBtn.addEventListener('click', () => {
+        pushHistory();
+        for (const jid of ids) {
+          if (annotations[jid]?.process === 'double_whistle_hole') {
+            annotations[jid].whistle_face_pair = annotations[jid].whistle_face_pair === 'B+D' ? 'A+C' : 'B+D';
+          }
+        }
+        refreshCompiled();
+      });
+    }
+    const applyAllBtn = document.getElementById('btnApplyUnannotated');
+    if (applyAllBtn) {
+      applyAllBtn.addEventListener('click', () => {
+        const proc = annotations[ids[0]]?.process;
+        if (!proc) return;
+        const unannotated = currentPayload.joints
+          .map((j) => j.joint_id)
+          .filter((id) => !annotations[id]?.process);
+        if (unannotated.length > 0) applyProcessToJoints(unannotated, proc);
+      });
+    }
+    return;
+  }
+
+  // Profile selected
+  if (selectedProfileId) {
+    btnClearSelection.classList.remove('hidden');
+    const p = getProfileById(selectedProfileId);
+    if (!p) return;
+    const pm = compileResult?.profile_machining?.[p.id];
+    const pConflicts = (compileResult?.conflicts || []).filter((c) => c.profile_id === p.id);
+    inspectorTitleEl.textContent = `型材 #${p.id}${pConflicts.length ? ` (${pConflicts.length} 冲突)` : ''}`;
+
+    const startTaps = pm?.end_features?.start?.length || 0;
+    const endTaps = pm?.end_features?.end?.length || 0;
+    const sidesHtml = (pm?.side_features || []).length
+      ? pm.side_features
+          .map((sf) => {
+            const isManual = sf.source.startsWith('manual:');
+            const delBtn = isManual
+              ? `<button class="btn-link" data-del-manual="${sf.source.slice(7)}">删除</button>`
+              : '';
+            const thru = sf.through_to_face ? ` → 贯穿至 ${sf.through_to_face}` : '';
+            return `<div class="mach-item">
+              <div class="mach-head"><span>面 ${sf.face} · ${sf.op_type}${thru}</span>${delBtn}</div>
+              <div class="muted">距0端: ${sf.offset_mm} mm | 就近(${sf.nearest_end}): ${sf.nearest_end_dist_mm} mm</div>
+              <div class="muted">来源: ${sf.source}${sf.note ? ` · ${sf.note}` : ''}</div>
+            </div>`;
+          })
+          .join('')
+      : '<div class="muted">暂无侧面加工</div>';
+
+    const conflictsHtml = pConflicts.length
+      ? `<div class="kv-section"><div class="kv-title">冲突预警</div>${pConflicts
+          .map((c) => `<div class="conflict-item ${c.severity}">${c.message}</div>`)
+          .join('')}</div>`
+      : '';
+
+    inspectorBodyEl.innerHTML = `
+      ${conflictsHtml}
+      <div class="kv-section">
+        <div class="kv-title">基本属性</div>
+        ${kvRow('型号', p.profile_type)}
+        ${kvRow('截面', `${p.section_w} × ${p.section_h} mm`)}
+        ${kvRow('长度', `${p.length_mm.toFixed(1)} mm`)}
+        ${kvRow('端面攻丝 (0端 / 远端)', `${startTaps} / ${endTaps}`)}
+      </div>
+      <div class="kv-section">
+        <div class="kv-title">侧面加工列表</div>
+        ${sidesHtml}
+      </div>
+      <div class="kv-section">
+        <div class="kv-title">手动补孔</div>
+        <div class="form-grid">
+          <label>面<select id="mhFace"><option value="A">A (+X)</option><option value="B">B (+Z)</option><option value="C">C (-X)</option><option value="D">D (-Z)</option></select></label>
+          <label>距0端 X (mm)<input id="mhOffset" type="number" step="0.5" value="100" /></label>
+          <label class="full">孔型<select id="mhType"><option value="through_hole">通孔 (through_hole)</option><option value="countersunk_through">沉头贯穿孔 (countersunk_through)</option><option value="whistle_hole">口哨孔 (whistle_hole)</option></select></label>
+          <label class="full">备注<input id="mhNote" type="text" placeholder="可选说明" /></label>
+        </div>
+        <button id="btnAddManualHole" class="btn btn-primary btn-block" style="justify-content:center">添加手动孔</button>
+      </div>
+    `;
+
+    inspectorBodyEl.querySelectorAll('[data-del-manual]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pushHistory();
+        manualHoles = manualHoles.filter((h) => h.id !== btn.dataset.delManual);
+        refreshCompiled();
+      });
+    });
+
+    document.getElementById('btnAddManualHole').addEventListener('click', () => {
+      pushHistory();
+      manualHoles.push({
+        id: `mh_${Date.now().toString(36)}`,
+        profile_id: p.id,
+        face: document.getElementById('mhFace').value,
+        offset_mm: parseFloat(document.getElementById('mhOffset').value) || 0,
+        op_type: document.getElementById('mhType').value,
+        note: document.getElementById('mhNote').value.trim(),
+      });
+      refreshCompiled();
+    });
+    return;
+  }
+
+  // Default panel: compact stats + Joint List / Profile List tabs
+  inspectorTitleEl.textContent = '模型与清单';
+  btnClearSelection.classList.add('hidden');
+  const s = currentPayload.summary;
+  const st = compileResult?.stats || { total_joints: s.total_joints, annotated_joints: 0, unannotated_joints: s.total_joints, conflict_count: 0 };
+  const conflicts = compileResult?.conflicts || [];
+
+  let listContentHtml = '';
+  if (activeListTab === 'joints') {
+    const filtered = currentPayload.joints.filter((j) => !onlyUnannotated || !annotations[j.joint_id]?.process);
+    const itemsHtml = filtered.length
+      ? filtered
+          .map((j) => {
+            const proc = annotations[j.joint_id]?.process;
+            const color = proc ? rulesConfig?.processes?.[proc]?.color || '#06b6d4' : '#06b6d4';
+            const srcP = getProfileById(j.src_profile_id);
+            const dstP = getProfileById(j.dst_profile_id);
+            const yStr = `Y=${Math.round(j.contact_point_xyz[1])}`;
+            return `<div class="list-item" data-pick-joint="${j.joint_id}">
+              <div class="list-item-main">
+                <span class="color-dot" style="background:${color}"></span>
+                <span class="list-item-title">#${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}/${j.dst_face})</span>
+              </div>
+              <span class="list-item-meta">${yStr}</span>
+            </div>`;
+          })
+          .join('')
+      : '<div class="muted" style="padding:8px 0">当前筛选下无节点</div>';
+
+    listContentHtml = `
+      <div class="filter-row">
+        <label><input id="chkOnlyUnannotated" type="checkbox" ${onlyUnannotated ? 'checked' : ''} /> 仅看未标注</label>
+        <span>${filtered.length} / ${currentPayload.joints.length}</span>
+      </div>
+      ${itemsHtml}
+    `;
+  } else {
+    const sortedProfiles = [...currentPayload.model.profiles].sort((a, b) => b.length_mm - a.length_mm || Number(a.id) - Number(b.id));
+    listContentHtml = sortedProfiles
+      .map((p) => {
+        const pm = compileResult?.profile_machining?.[p.id];
+        const sideCnt = pm?.side_features?.length || 0;
+        const tapCnt = (pm?.end_features?.start?.length || 0) + (pm?.end_features?.end?.length || 0);
+        return `<div class="list-item" data-pick-profile="${p.id}">
+          <div class="list-item-main">
+            <span class="list-item-title">型材 #${p.id} · ${Math.round(p.length_mm)}mm</span>
+          </div>
+          <span class="list-item-meta">攻${tapCnt}/孔${sideCnt}</span>
+        </div>`;
+      })
+      .join('');
+  }
+
+  const conflictsHtml = conflicts.length
+    ? `<div class="kv-section"><div class="kv-title">冲突预警 (${conflicts.length})</div>${conflicts
+        .map((c) => `<div class="conflict-item ${c.severity}" data-jump-profile="${c.profile_id}">${c.message}</div>`)
+        .join('')}</div>`
+    : '';
+
+  inspectorBodyEl.innerHTML = `
+    <div class="tip-banner">先选上方<strong>工艺画笔</strong>，再直接点击 3D 接缝处的<strong>亮青色圆点</strong>即可快速标注。</div>
+    <div class="summary-grid">
+      <div class="stat-card"><div class="stat-num">${s.total_profiles}</div><div class="stat-lbl">型材</div></div>
+      <div class="stat-card"><div class="stat-num">${st.annotated_joints}/${st.total_joints}</div><div class="stat-lbl">已标注节点</div></div>
+      <div class="stat-card"><div class="stat-num" style="color:${st.conflict_count ? '#fca5a5' : '#86efac'}">${st.conflict_count}</div><div class="stat-lbl">冲突</div></div>
+    </div>
+    ${conflictsHtml}
+    <div class="tab-bar">
+      <button class="tab-btn ${activeListTab === 'joints' ? 'active' : ''}" data-tab="joints">节点清单 (${st.annotated_joints}/${st.total_joints})</button>
+      <button class="tab-btn ${activeListTab === 'profiles' ? 'active' : ''}" data-tab="profiles">型材清单 (${s.total_profiles})</button>
+    </div>
+    <div>${listContentHtml}</div>
+  `;
+
+  inspectorBodyEl.querySelectorAll('[data-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeListTab = btn.dataset.tab;
+      renderInspector();
+    });
+  });
+
+  const chk = document.getElementById('chkOnlyUnannotated');
+  if (chk) {
+    chk.addEventListener('change', () => {
+      onlyUnannotated = chk.checked;
+      renderInspector();
+    });
+  }
+
+  inspectorBodyEl.querySelectorAll('[data-pick-joint]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const jid = el.dataset.pickJoint;
+      const j = currentPayload.joints.find((x) => x.joint_id === jid);
+      if (j) focusOnPoint(j.contact_point_xyz);
+      if (activeBrush === 'erase') {
+        applyProcessToJoints([jid], '');
+      } else if (activeBrush !== 'inspect') {
+        applyProcessToJoints([jid], activeBrush);
+      } else {
+        selectedProfileId = null;
+        selectedJointIds = new Set([jid]);
+        updateProfileMaterials();
+        rebuildJointAndAnnotationVisuals();
+        renderInspector();
+      }
+    });
+  });
+
+  inspectorBodyEl.querySelectorAll('[data-pick-profile]').forEach((el) => {
+    el.addEventListener('click', () => {
+      selectedProfileId = el.dataset.pickProfile;
+      selectedJointIds.clear();
+      updateProfileMaterials();
+      rebuildJointAndAnnotationVisuals();
+      renderInspector();
+    });
+  });
+
+  inspectorBodyEl.querySelectorAll('[data-jump-profile]').forEach((el) => {
+    el.addEventListener('click', () => {
+      selectedProfileId = el.dataset.jumpProfile;
+      selectedJointIds.clear();
+      updateProfileMaterials();
+      rebuildJointAndAnnotationVisuals();
+      renderInspector();
+    });
+  });
+}
+
+function normalizeExtraToCustom(list) {
+  return (list || []).map((it, idx) => ({
+    id: it.id || it.key || `ext_${idx + 1}`,
+    name: it.name || '',
+    spec: it.spec || '',
+    unit: it.unit || '个',
+    per_set_qty: Number(it.per_set_qty ?? it.qty ?? 0),
+    multiply_by_sets: Boolean(it.multiply_by_sets),
+    spare_qty: Number(it.spare_qty || 0),
+  }));
+}
+
+function renderBomModal() {
+  const derived = compileResult?.hardware_bom?.derived || [];
+  const derivedRows = derived.length
+    ? derived
+        .map(
+          (h) => `<tr>
+            <td><input type="text" value="${h.name}" data-dov-key="${h.key}" data-dov-field="name" /></td>
+            <td><input type="text" value="${h.spec || ''}" data-dov-key="${h.key}" data-dov-field="spec" /></td>
+            <td>${h.per_set_qty}</td>
+            <td><input type="number" min="0" value="${h.spare_qty}" data-dov-key="${h.key}" data-dov-field="spare_qty" /></td>
+            <td><strong>${h.display_expr}</strong></td>
+          </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="5" class="muted">暂无已标注工艺派生的五金件</td></tr>';
+
+  const extraRows = customItems
+    .map(
+      (it, idx) => `<tr>
+        <td><input type="text" value="${it.name}" data-ci-idx="${idx}" data-ci-field="name" placeholder="配件名称" /></td>
+        <td><input type="text" value="${it.spec || ''}" data-ci-idx="${idx}" data-ci-field="spec" placeholder="规格" /></td>
+        <td><input type="text" value="${it.unit || '个'}" style="width:46px" data-ci-idx="${idx}" data-ci-field="unit" /></td>
+        <td><input type="number" min="0" value="${it.per_set_qty || 0}" data-ci-idx="${idx}" data-ci-field="per_set_qty" /></td>
+        <td style="text-align:center"><input type="checkbox" ${it.multiply_by_sets ? 'checked' : ''} data-ci-idx="${idx}" data-ci-field="multiply_by_sets" /></td>
+        <td><input type="number" min="0" value="${it.spare_qty || 0}" data-ci-idx="${idx}" data-ci-field="spare_qty" /></td>
+        <td><button class="btn-link" style="color:#fca5a5" data-ci-del="${idx}">删</button></td>
+      </tr>`
+    )
+    .join('');
+
+  bomModalBodyEl.innerHTML = `
+    <div class="kv-title">订单抬头信息</div>
+    <div class="form-grid" style="grid-template-columns:1.2fr 0.8fr 1.2fr 0.7fr; margin-bottom:14px">
+      <label>客户名<input id="omCustomer" type="text" value="${orderMeta.customer_name || ''}" placeholder="如：阙先生" /></label>
+      <label>日期<input id="omDate" type="text" value="${orderMeta.order_date || ''}" placeholder="如：12/17" /></label>
+      <label>型材颜色/表面<input id="omFinish" type="text" value="${orderMeta.profile_finish || ''}" placeholder="如：4040 黑色" /></label>
+      <label>套数<input id="omSets" type="number" min="1" value="${orderMeta.sets || 1}" /></label>
+    </div>
+    <div class="kv-title">工艺派生五金（可改写名称/规格与备用量）</div>
+    <table class="bom-table">
+      <thead><tr><th>名称</th><th>规格</th><th>单套</th><th>备用量</th><th>汇总表达式</th></tr></thead>
+      <tbody>${derivedRows}</tbody>
+    </table>
+    <div class="kv-title">
+      <span>自定义配件表（支持自由增删）</span>
+      <button id="btnAddCustomItem" class="btn btn-primary" style="padding:3px 9px;font-size:11px">+ 新增配件</button>
+    </div>
+    <table class="bom-table">
+      <thead><tr><th>名称</th><th>规格</th><th>单位</th><th>数量</th><th>乘套数</th><th>备用</th><th></th></tr></thead>
+      <tbody>${extraRows || '<tr><td colspan="7" class="muted">点击右上角“+ 新增配件”添加</td></tr>'}</tbody>
+    </table>
+  `;
+
+  const bindOm = (id, field, isNum = false) => {
+    document.getElementById(id).addEventListener('change', (e) => {
+      pushHistory();
+      orderMeta[field] = isNum ? Math.max(1, parseInt(e.target.value, 10) || 1) : e.target.value.trim();
+      refreshCompiled();
+    });
+  };
+  bindOm('omCustomer', 'customer_name');
+  bindOm('omDate', 'order_date');
+  bindOm('omFinish', 'profile_finish');
+  bindOm('omSets', 'sets', true);
+
+  bomModalBodyEl.querySelectorAll('[data-dov-key]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      pushHistory();
+      const k = inp.dataset.dovKey;
+      const f = inp.dataset.dovField;
+      derivedOverrides[k] = derivedOverrides[k] || {};
+      derivedOverrides[k][f] = f === 'spare_qty' ? Math.max(0, parseInt(inp.value, 10) || 0) : inp.value.trim();
+      refreshCompiled();
+    });
+  });
+
+  bomModalBodyEl.querySelectorAll('[data-ci-idx]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      pushHistory();
+      const idx = parseInt(inp.dataset.ciIdx, 10);
+      const f = inp.dataset.ciField;
+      if (f === 'multiply_by_sets') customItems[idx][f] = inp.checked;
+      else if (f === 'per_set_qty' || f === 'spare_qty') customItems[idx][f] = Math.max(0, parseInt(inp.value, 10) || 0);
+      else customItems[idx][f] = inp.value.trim();
+      refreshCompiled();
+    });
+  });
+
+  bomModalBodyEl.querySelectorAll('[data-ci-del]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pushHistory();
+      customItems.splice(parseInt(btn.dataset.ciDel, 10), 1);
+      refreshCompiled();
+    });
+  });
+
+  document.getElementById('btnAddCustomItem').addEventListener('click', () => {
+    pushHistory();
+    customItems.push({
+      id: `ext_${Date.now().toString(36)}`,
+      name: '',
+      spec: '',
+      unit: '个',
+      per_set_qty: 1,
+      multiply_by_sets: true,
+      spare_qty: 0,
+    });
+    renderBomModal();
+  });
+}
+
+function renderSheetPreview(refreshSnapshot = false) {
+  if (!compileResult || !currentPayload) return;
+  if (refreshSnapshot || !lastFrameSnapshotUrl) {
+    lastFrameSnapshotUrl = captureCleanFrameSnapshot();
+  }
+  lastSheetPages = buildSheetSvgPages(compileResult, currentPayload.summary.bounds_mm, sheetUnit, lastFrameSnapshotUrl);
+  const html = lastSheetPages.join('\n');
+  sheetPreviewHostEl.innerHTML = html;
+  printMountEl.innerHTML = html;
+  btnToggleSheetUnit.textContent = `单位: ${sheetUnit}`;
+}
+
+// Raycasting: prioritize generous hidden joint hit spheres
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let pointerDownPos = { x: 0, y: 0 };
+
+function getHitObject(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+
+  if (jointsVisible) {
+    const jHits = raycaster.intersectObjects(pickableJointObjects, false);
+    if (jHits.length > 0) return jHits[0].object;
+  }
+  // In brush mode, ignore profile hits to prevent accidental mis-selection
+  if (activeBrush === 'inspect') {
+    const pHits = raycaster.intersectObjects(profileMeshes, false);
+    if (pHits.length > 0) return pHits[0].object;
+  }
+  return null;
+}
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (assemblyMode) {
+    hoverTooltipEl.classList.add('hidden');
+    return;
+  }
+  const hit = getHitObject(e.clientX, e.clientY);
+  const newJointId = hit?.userData?.kind === 'joint' ? hit.userData.id : null;
+  const newProfileId = hit?.userData?.kind === 'profile' ? hit.userData.id : null;
+  if (newJointId !== hoveredJointId || newProfileId !== hoveredProfileId) {
+    hoveredJointId = newJointId;
+    hoveredProfileId = newProfileId;
+    renderer.domElement.style.cursor = hit ? 'pointer' : (activeBrush === 'inspect' ? 'grab' : 'crosshair');
+    updateJointHoverScale();
+    updateProfileMaterials();
+  }
+  if (hit) {
+    const rect = viewportEl.getBoundingClientRect();
+    hoverTooltipEl.style.left = `${e.clientX - rect.left}px`;
+    hoverTooltipEl.style.top = `${e.clientY - rect.top}px`;
+    if (hit.userData.kind === 'joint') {
+      const j = hit.userData.data;
+      const srcP = getProfileById(j.src_profile_id);
+      const dstP = getProfileById(j.dst_profile_id);
+      const proc = annotations[j.joint_id]?.process;
+      const occTag = occludedJointIds.has(j.joint_id) ? ' [内嵌/汇合位]' : '';
+      hoverTooltipEl.textContent = `${j.joint_id}: #${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}mm) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}mm 面${j.dst_face} @ ${j.dst_offset_mm.toFixed(1)}mm) [${proc ? getProcessLabel(proc) : '未标注'}]${occTag}`;
+    } else {
+      const p = hit.userData.data;
+      hoverTooltipEl.textContent = `型材 #${p.id}: ${p.profile_type} (${p.length_mm.toFixed(0)}mm)`;
+    }
+    hoverTooltipEl.classList.remove('hidden');
+  } else {
+    hoverTooltipEl.classList.add('hidden');
+  }
+});
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  pointerDownPos = { x: e.clientX, y: e.clientY };
+});
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (assemblyMode) return;
+  if (e.button !== 0) return; // Only left-click selects/annotates; right-drag rotates
+  if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) return;
+  const hit = getHitObject(e.clientX, e.clientY);
+
+  // Brush mode: single-click annotates or erases immediately
+  if (activeBrush !== 'inspect') {
+    if (hit?.userData?.kind === 'joint') {
+      applyProcessToJoints([hit.userData.id], activeBrush === 'erase' ? '' : activeBrush);
+    }
+    return;
+  }
+
+  if (!hit) {
+    selectedProfileId = null;
+    selectedJointIds.clear();
+  } else if (hit.userData.kind === 'joint') {
+    selectedProfileId = null;
+    if (e.shiftKey) {
+      if (selectedJointIds.has(hit.userData.id)) selectedJointIds.delete(hit.userData.id);
+      else selectedJointIds.add(hit.userData.id);
+    } else {
+      selectedJointIds = new Set([hit.userData.id]);
+    }
+  } else {
+    selectedJointIds.clear();
+    selectedProfileId = hit.userData.id;
+  }
+  updateProfileMaterials();
+  rebuildJointAndAnnotationVisuals();
+  renderInspector();
+});
+
+// Toolbar events
+btnClearSelection.addEventListener('click', () => {
+  selectedProfileId = null;
+  selectedJointIds.clear();
+  updateProfileMaterials();
+  rebuildJointAndAnnotationVisuals();
+  renderInspector();
+});
+
+btnResetView.addEventListener('click', () => {
+  if (currentPayload) fitCameraToBounds(currentPayload.summary.bounds_mm);
+});
+
+btnToggleXray.addEventListener('click', () => {
+  xrayEnabled = !xrayEnabled;
+  updateToggleButtons();
+  updateProfileMaterials();
+});
+
+btnToggleJoints.addEventListener('click', () => {
+  jointsVisible = !jointsVisible;
+  updateToggleButtons();
+  jointsGroup.visible = jointsVisible;
+  annotationsGroup.visible = jointsVisible;
+});
+
+btnUndo.addEventListener('click', () => {
+  if (!undoStack.length) return;
+  redoStack.push(snapshotState());
+  restoreSnapshot(undoStack.pop());
+});
+
+btnRedo.addEventListener('click', () => {
+  if (!redoStack.length) return;
+  undoStack.push(snapshotState());
+  restoreSnapshot(redoStack.pop());
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+    e.preventDefault();
+    btnUndo.click();
+  } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+    e.preventDefault();
+    btnRedo.click();
+  }
+});
+
+btnBomModal.addEventListener('click', () => {
+  bomModalEl.classList.remove('hidden');
+  renderBomModal();
+});
+btnCloseBom.addEventListener('click', () => bomModalEl.classList.add('hidden'));
+bomModalEl.addEventListener('click', (e) => {
+  if (e.target === bomModalEl) bomModalEl.classList.add('hidden');
+});
+
+btnSheetModal.addEventListener('click', () => {
+  if (!currentPayload) return;
+  sheetModalEl.classList.remove('hidden');
+  renderSheetPreview(true);
+});
+btnCloseSheet.addEventListener('click', () => sheetModalEl.classList.add('hidden'));
+sheetModalEl.addEventListener('click', (e) => {
+  if (e.target === sheetModalEl) sheetModalEl.classList.add('hidden');
+});
+btnToggleSheetUnit.addEventListener('click', () => {
+  sheetUnit = sheetUnit === 'cm' ? 'mm' : 'cm';
+  renderSheetPreview();
+});
+btnPrintSheet.addEventListener('click', () => {
+  renderSheetPreview();
+  window.print();
+});
+btnExportPng.addEventListener('click', async () => {
+  renderSheetPreview();
+  const base = (currentPayload?.summary?.source_file || 'cut_list').replace(/\.scene$/i, '');
+  if (lastSheetPages.length <= 1) {
+    await exportSvgStringToPng(lastSheetPages[0], `${base}_开料加工单.png`, 2.5);
+  } else {
+    for (let i = 0; i < lastSheetPages.length; i++) {
+      await exportSvgStringToPng(lastSheetPages[i], `${base}_开料加工单_P${i + 1}.png`, 2.5);
+    }
+  }
+});
+btnExportExcel.addEventListener('click', () => {
+  if (!currentPayload || !compileResult) return;
+  const base = currentPayload.summary.source_file.replace(/\.scene$/i, '');
+  exportExcelWorkbook(compileResult, currentPayload.summary.bounds_mm, base);
+});
+
+const RECENT_FILES_KEY = 'maycad_recent_files_v1';
+const MAX_RECENT_FILES = 10;
+let cachedSamplesList = [];
+
+function loadRecentFiles() {
+  try {
+    const raw = localStorage.getItem(RECENT_FILES_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentFileEntry(entry) {
+  const list = loadRecentFiles().filter((it) => it.filename !== entry.filename);
+  list.unshift(entry);
+  while (list.length > MAX_RECENT_FILES) list.pop();
+
+  // If localStorage hits quota, evict oldest entries until it fits
+  while (list.length > 0) {
+    try {
+      localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(list));
+      break;
+    } catch {
+      list.pop();
+    }
+  }
+  renderFileDropdown();
+}
+
+let currentDropdownValue = '';
+
+function closeRecentDropdown() {
+  recentDropdownMenuEl.classList.add('hidden');
+}
+
+function renderFileDropdown(selectedValue = currentDropdownValue) {
+  currentDropdownValue = selectedValue || '';
+  const recent = loadRecentFiles();
+  recentDropdownMenuEl.innerHTML = '';
+
+  // Group 1: Recent opened files (editable: single delete & clear all)
+  const recentHead = document.createElement('div');
+  recentHead.className = 'dd-group-head';
+  recentHead.innerHTML = `<span>最近打开 (${recent.length}/${MAX_RECENT_FILES})</span>`;
+  if (recent.length > 0) {
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'dd-clear-btn';
+    clearBtn.textContent = '清空';
+    clearBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      try { localStorage.removeItem(RECENT_FILES_KEY); } catch {}
+      renderFileDropdown(currentDropdownValue.startsWith('recent:') ? '' : currentDropdownValue);
+    });
+    recentHead.appendChild(clearBtn);
+  }
+  recentDropdownMenuEl.appendChild(recentHead);
+
+  if (recent.length === 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'dd-empty';
+    emptyEl.textContent = '暂无最近打开记录';
+    recentDropdownMenuEl.appendChild(emptyEl);
+  } else {
+    recent.forEach((it, idx) => {
+      const val = `recent:${idx}`;
+      const row = document.createElement('div');
+      row.className = `dd-item${selectedValue === val ? ' active' : ''}`;
+      const kb = it.size ? `${(it.size / 1024).toFixed(1)} KB` : '';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'dd-item-name';
+      nameEl.textContent = it.filename;
+      row.appendChild(nameEl);
+
+      if (kb) {
+        const sizeEl = document.createElement('span');
+        sizeEl.className = 'dd-item-size';
+        sizeEl.textContent = kb;
+        row.appendChild(sizeEl);
+      }
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'dd-del-btn';
+      delBtn.title = '从最近记录中移除';
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const next = loadRecentFiles().filter((_, i) => i !== idx);
+        try { localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(next)); } catch {}
+        // Keep current canvas intact even if deleting the currently opened record
+        renderFileDropdown(currentDropdownValue === val ? '' : currentDropdownValue);
+      });
+      row.appendChild(delBtn);
+
+      row.addEventListener('click', () => {
+        closeRecentDropdown();
+        if (it.payload) {
+          applyLoadedModel(it.payload, it.filename);
+          renderFileDropdown(val);
+        }
+      });
+      recentDropdownMenuEl.appendChild(row);
+    });
+  }
+
+  // Group 2: Built-in samples (read-only)
+  if (cachedSamplesList.length > 0) {
+    const sampleHead = document.createElement('div');
+    sampleHead.className = 'dd-group-head';
+    sampleHead.textContent = '内置样本';
+    recentDropdownMenuEl.appendChild(sampleHead);
+
+    for (const s of cachedSamplesList) {
+      const val = `sample:${s.filename}`;
+      const row = document.createElement('div');
+      row.className = `dd-item${selectedValue === val ? ' active' : ''}`;
+      row.innerHTML = `<span class="dd-item-name">${s.filename}</span><span class="dd-item-size">${(s.size_bytes / 1024).toFixed(1)} KB</span>`;
+      row.addEventListener('click', () => {
+        closeRecentDropdown();
+        renderFileDropdown(val);
+        loadSample(s.filename);
+      });
+      recentDropdownMenuEl.appendChild(row);
+    }
+  }
+
+  // Update trigger label
+  const activeName = currentPayload?.summary?.source_file;
+  if (activeName) {
+    recentDropdownLabelEl.textContent = activeName;
+  } else if (selectedValue?.startsWith('recent:')) {
+    const idx = parseInt(selectedValue.slice(7), 10);
+    recentDropdownLabelEl.textContent = recent[idx]?.filename || '选择文件...';
+  } else if (selectedValue?.startsWith('sample:')) {
+    recentDropdownLabelEl.textContent = selectedValue.slice(7);
+  } else {
+    recentDropdownLabelEl.textContent = '选择文件...';
+  }
+}
+
+recentDropdownBtnEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  recentDropdownMenuEl.classList.toggle('hidden');
+});
+document.addEventListener('click', (e) => {
+  if (!recentDropdownEl.contains(e.target)) closeRecentDropdown();
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeRecentDropdown();
+});
+
+function buildProjectExportFilename(sourceFile) {
+  let base = String(sourceFile || 'project').trim();
+  // Strip known extensions and any previous _YYYYMMDD_HHMMSS suffix
+  base = base.replace(/\.project\.json$/i, '').replace(/\.scene$/i, '').replace(/\.json$/i, '');
+  base = base.replace(/_\d{8}_\d{6}$/, '');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `${base}_${ts}.project.json`;
+}
+
+btnExportProject.addEventListener('click', () => {
+  if (!currentPayload) return;
+  const proj = {
+    schema_version: PROJECT_SCHEMA_VERSION,
+    rules_version: rulesConfig?.rules_version || '',
+    source_file: currentPayload.summary.source_file,
+    order_meta: orderMeta,
+    annotations,
+    manual_holes: manualHoles,
+    bom_extras: {
+      spare_overrides: spareOverrides,
+      derived_overrides: derivedOverrides,
+      custom_items: customItems,
+      extra_items: customItems,
+    },
+  };
+  const blob = new Blob([JSON.stringify(proj, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = buildProjectExportFilename(currentPayload.summary.source_file);
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+function showStatusError(msg) {
+  statusTextEl.textContent = msg;
+  statusTextEl.style.color = '#fca5a5';
+}
+
+function showStatusOk(msg) {
+  statusTextEl.textContent = msg;
+  statusTextEl.style.color = '';
+}
+
+function applyLoadedModel(payload, filename = '') {
+  const profiles = payload?.model?.profiles;
+  if (!Array.isArray(profiles) || profiles.length === 0) {
+    const label = filename || payload?.summary?.source_file || '未知文件';
+    const errMsg = `加载失败 (${label})：未解析到任何有效型材数据`;
+    showStatusError(errMsg);
+    alert(errMsg);
+    return false;
+  }
+
+  // Clear all previous state & scene caches
+  annotations = {};
+  manualHoles = [];
+  orderMeta = { ...defaultOrderMeta(), profile_finish: inferDefaultFinish(payload.model) };
+  derivedOverrides = {};
+  spareOverrides = {};
+  customItems = normalizeExtraToCustom(bomExtrasConfig?.extra_items || []);
+  lastFrameSnapshotUrl = '';
+  lastSheetPages = [];
+  undoStack = [];
+  redoStack = [];
+  updateUndoButtons();
+
+  // Clear 3D groups before rebuilding
+  clearGroup(profilesGroup);
+  clearGroup(jointsGroup);
+  clearGroup(annotationsGroup);
+  clearGroup(markerGroup);
+
+  const label = filename || payload.summary?.source_file || '';
+  showStatusOk(`已加载 ${label}`);
+  buildSceneFromPayload(payload, true);
+  if (label) recentDropdownLabelEl.textContent = label;
+  return true;
+}
+
+function buildPayloadFromSceneText(xmlText, filename) {
+  const model = parseSceneText(xmlText, filename);
+  const detection = detectJoints(model);
+  return {
+    model,
+    joints: detection.joints,
+    end_to_end: detection.end_to_end,
+    unmatched_source_connectors: detection.unmatched_source_connectors,
+    summary: {
+      ...detection.summary,
+      source_file: model.source_file,
+      bounds_mm: computeBounds(model.profiles),
+      warnings_count: (model.warnings || []).length,
+    },
+  };
+}
+
+async function importProjectFromFile(file) {
+  if (!file || !currentPayload) return;
+  try {
+    const project = JSON.parse(await file.text());
+    if (!project || typeof project !== 'object') throw new Error('工程文件格式无效');
+    for (const k of ['source_file', 'annotations', 'manual_holes']) {
+      if (!(k in project)) throw new Error(`工程文件缺少必填字段: ${k}`);
+    }
+    const warnings = [];
+    const curSrc = currentPayload.summary.source_file;
+    const projSrc = String(project.source_file || '').trim();
+    if (curSrc && projSrc && curSrc !== projSrc) {
+      warnings.push(`工程存档来源文件为 '${projSrc}'，与当前打开的 '${curSrc}' 不一致。`);
+    }
+    const validSet = new Set(currentPayload.joints.map((j) => String(j.joint_id)));
+    const missingJoints = Object.keys(project.annotations || {}).filter((jid) => !validSet.has(String(jid)));
+    if (missingJoints.length > 0) {
+      const preview = missingJoints.slice(0, 5).join(', ');
+      const suffix = missingJoints.length > 5 ? ` 等共 ${missingJoints.length} 个` : '';
+      warnings.push(`当前模型中找不到以下已存档节点: ${preview}${suffix}（已保留在存档记录中，未静默丢弃）。`);
+    }
+    const projRulesVer = String(project.rules_version || '');
+    const curRulesVer = String(rulesConfig?.rules_version || '');
+    if (projRulesVer && curRulesVer && projRulesVer !== curRulesVer) {
+      warnings.push(`工程规则版本 (${projRulesVer}) 与当前规则版本 (${curRulesVer}) 不同。`);
+    }
+
+    pushHistory();
+    orderMeta = { ...defaultOrderMeta(), ...(project.order_meta || {}) };
+    annotations = project.annotations || {};
+    manualHoles = project.manual_holes || [];
+    derivedOverrides = project.bom_extras?.derived_overrides || {};
+    spareOverrides = project.bom_extras?.spare_overrides || {};
+    const importedList = project.bom_extras?.custom_items?.length
+      ? project.bom_extras.custom_items
+      : project.bom_extras?.extra_items || bomExtrasConfig?.extra_items || [];
+    customItems = normalizeExtraToCustom(importedList);
+    refreshCompiled();
+    if (warnings.length) {
+      alert(`工程已导入，请注意以下提示：\n- ${warnings.join('\n- ')}`);
+    }
+  } catch (err) {
+    const msg = `解析工程文件失败: ${err.message}`;
+    showStatusError(msg);
+    alert(msg);
+  }
+}
+
+projectInputEl.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (file) await importProjectFromFile(file);
+});
+
+async function loadSample(filename) {
+  showStatusOk(`正在加载 ${filename}...`);
+  try {
+    const res = await fetch(`./samples/${encodeURIComponent(filename)}`);
+    if (!res.ok) {
+      const msg = `加载内置样本失败 (${filename}): HTTP ${res.status}`;
+      showStatusError(msg);
+      alert(msg);
+      return;
+    }
+    const xmlText = await res.text();
+    const data = buildPayloadFromSceneText(xmlText, filename);
+    applyLoadedModel(data, filename);
+  } catch (err) {
+    const msg = `加载内置样本异常 (${filename}): ${err.message}`;
+    showStatusError(msg);
+    alert(msg);
+  }
+}
+
+async function uploadSceneFile(file) {
+  if (!file.name.toLowerCase().endsWith('.scene')) {
+    const msg = `仅支持 .scene 文件: ${file.name}`;
+    showStatusError(msg);
+    alert(msg);
+    return;
+  }
+  showStatusOk(`正在打开 ${file.name}...`);
+  try {
+    const xmlText = await file.text();
+    const data = buildPayloadFromSceneText(xmlText, file.name);
+    applyLoadedModel(data, file.name);
+    saveRecentFileEntry({
+      filename: file.name,
+      size: file.size || xmlText.length,
+      openedAt: new Date().toISOString(),
+      payload: data,
+    });
+    renderFileDropdown('recent:0');
+  } catch (err) {
+    const msg = `打开 .scene 失败 (${file.name}): ${err.message}`;
+    showStatusError(msg);
+    alert(msg);
+  }
+}
+fileInputEl.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (file) uploadSceneFile(file);
+});
+
+viewportEl.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  dropOverlayEl.textContent = '松开以打开 .scene 或 .project.json 文件';
+  dropOverlayEl.classList.remove('hidden');
+});
+viewportEl.addEventListener('dragleave', (e) => { if (e.target === viewportEl) dropOverlayEl.classList.add('hidden'); });
+viewportEl.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropOverlayEl.classList.add('hidden');
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.scene')) {
+    uploadSceneFile(file);
+  } else if (lower.endsWith('.json')) {
+    importProjectFromFile(file);
+  } else {
+    showStatusError(`不支持的文件格式: ${file.name}`);
+  }
+});
+
+function resize() {
+  const w = viewportEl.clientWidth;
+  const h = viewportEl.clientHeight;
+  if (w === 0 || h === 0) return;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  assemblyLabelCanvas.width = Math.round(w * dpr);
+  assemblyLabelCanvas.height = Math.round(h * dpr);
+}
+window.addEventListener('resize', resize);
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(resize).observe(viewportEl);
+}
+resize();
+
+function getAssemblyGroups() {
+  const profiles = currentPayload?.model?.profiles || [];
+  const map = new Map();
+  for (const p of profiles) {
+    const key = `${p.profile_type}|${Math.round(p.length_mm * 10) / 10}`;
+    if (!map.has(key)) {
+      map.set(key, { key, profile_type: p.profile_type, length_mm: p.length_mm, count: 0 });
+    }
+    map.get(key).count += 1;
+  }
+  const sorted = Array.from(map.values()).sort((a, b) => b.length_mm - a.length_mm || a.profile_type.localeCompare(b.profile_type));
+  const byKey = new Map();
+  sorted.forEach((g, idx) => {
+    g.index = idx + 1;
+    g.color = ASM_PALETTE[idx % ASM_PALETTE.length];
+    byKey.set(g.key, g);
+  });
+  return { list: sorted, byKey };
+}
+
+function fmtAsmLength(mm, unit = asmUnit) {
+  if (unit === 'mm') {
+    const r = Math.round(Number(mm) * 10) / 10;
+    return `${r}`;
+  }
+  const cm = Math.round((Number(mm) / 10) * 100) / 100;
+  return `${cm}`;
+}
+
+function computeProjectedLabels(viewW, viewH, fontSize, padX, boxH) {
+  const profiles = currentPayload?.model?.profiles || [];
+  const { byKey } = getAssemblyGroups();
+  const labels = [];
+
+  for (const p of profiles) {
+    const mid = new THREE.Vector3(
+      (p.start_xyz[0] + p.end_xyz[0]) / 2,
+      (p.start_xyz[1] + p.end_xyz[1]) / 2,
+      (p.start_xyz[2] + p.end_xyz[2]) / 2
+    );
+    const proj = mid.clone().project(camera);
+    if (proj.z < -1 || proj.z > 1) continue;
+    const ax = (proj.x * 0.5 + 0.5) * viewW;
+    const ay = (-proj.y * 0.5 + 0.5) * viewH;
+    const key = `${p.profile_type}|${Math.round(p.length_mm * 10) / 10}`;
+    const grp = byKey.get(key);
+    const text = asmLabelMode === 'index' ? `${grp.index}` : fmtAsmLength(p.length_mm, asmUnit);
+    const estW = Math.max(boxH, text.length * fontSize * 0.66 + padX * 2);
+    labels.push({ ax, ay, x: ax, y: ay, w: estW, h: boxH, text, color: grp.color });
+  }
+
+  // Lightweight iterative collision relaxation
+  for (let iter = 0; iter < 14; iter++) {
+    let moved = false;
+    for (let i = 0; i < labels.length; i++) {
+      for (let j = i + 1; j < labels.length; j++) {
+        const a = labels[i];
+        const b = labels[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const minX = (a.w + b.w) * 0.5 + 4;
+        const minY = (a.h + b.h) * 0.5 + 3;
+        if (Math.abs(dx) < minX && Math.abs(dy) < minY) {
+          const ox = (minX - Math.abs(dx)) * 0.5;
+          const oy = (minY - Math.abs(dy)) * 0.5;
+          if (oy <= ox) {
+            const sy = dy >= 0 ? 1 : -1;
+            a.y -= sy * oy;
+            b.y += sy * oy;
+          } else {
+            const sx = dx >= 0 ? 1 : -1;
+            a.x -= sx * ox;
+            b.x += sx * ox;
+          }
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return labels;
+}
+
+function drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale = 1) {
+  const sizeCfg = asmSize === 'sm'
+    ? { fontSize: 10, padX: 5, boxH: 17 }
+    : asmSize === 'lg'
+    ? { fontSize: 15, padX: 8, boxH: 25 }
+    : { fontSize: 12.5, padX: 6.5, boxH: 21 };
+
+  const labels = computeProjectedLabels(viewW, viewH, sizeCfg.fontSize, sizeCfg.padX, sizeCfg.boxH);
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.font = `700 ${sizeCfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // First draw leader lines for nudged badges
+  ctx.strokeStyle = 'rgba(71, 85, 105, 0.72)';
+  ctx.lineWidth = 1;
+  for (const lb of labels) {
+    if (Math.hypot(lb.x - lb.ax, lb.y - lb.ay) > 10) {
+      ctx.beginPath();
+      ctx.moveTo(lb.ax, lb.ay);
+      ctx.lineTo(lb.x, lb.y);
+      ctx.stroke();
+    }
+  }
+
+  // Then draw crisp white-background rounded pill badges
+  for (const lb of labels) {
+    const rx = lb.x - lb.w / 2;
+    const ry = lb.y - lb.h / 2;
+    const r = Math.min(lb.h / 2, 6);
+    ctx.beginPath();
+    ctx.moveTo(rx + r, ry);
+    ctx.arcTo(rx + lb.w, ry, rx + lb.w, ry + lb.h, r);
+    ctx.arcTo(rx + lb.w, ry + lb.h, rx, ry + lb.h, r);
+    ctx.arcTo(rx, ry + lb.h, rx, ry, r);
+    ctx.arcTo(rx, ry, rx + lb.w, ry, r);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = lb.color;
+    ctx.stroke();
+    ctx.fillStyle = lb.color;
+    ctx.fillText(lb.text, lb.x, lb.y + 0.5);
+  }
+  ctx.restore();
+}
+
+function renderAssemblyOverlay() {
+  if (!assemblyMode || !currentPayload) return;
+  const ctx = assemblyLabelCanvas.getContext('2d');
+  const w = viewportEl.clientWidth;
+  const h = viewportEl.clientHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+  drawAssemblyLabelsOnCtx(ctx, w, h, dpr);
+}
+
+function enterAssemblyMode() {
+  if (!currentPayload || assemblyMode) return;
+  assemblyMode = true;
+  asmSavedState = {
+    bg: scene.background,
+    jointsVis: jointsGroup.visible,
+    annVis: annotationsGroup.visible,
+    markerVis: markerGroup.visible,
+    groundVis: groundAxesGroup.visible,
+    axesVis: axesHelper.visible,
+    xray: xrayEnabled,
+  };
+  scene.background = new THREE.Color(0xffffff);
+  jointsGroup.visible = false;
+  annotationsGroup.visible = false;
+  markerGroup.visible = false;
+  groundAxesGroup.visible = false;
+  axesHelper.visible = false;
+  if (xrayEnabled) {
+    xrayEnabled = false;
+    updateProfileMaterials();
+  }
+  selectedProfileId = null;
+  selectedJointIds.clear();
+  updateProfileMaterials();
+  assemblyBarEl.classList.remove('hidden');
+  assemblyLabelCanvas.classList.remove('hidden');
+  btnAssemblyMode.classList.add('active');
+  resize();
+  renderAssemblyOverlay();
+}
+
+function exitAssemblyMode() {
+  if (!assemblyMode) return;
+  assemblyMode = false;
+  if (asmSavedState) {
+    scene.background = asmSavedState.bg;
+    jointsGroup.visible = asmSavedState.jointsVis;
+    annotationsGroup.visible = asmSavedState.annVis;
+    markerGroup.visible = asmSavedState.markerVis;
+    groundAxesGroup.visible = asmSavedState.groundVis;
+    axesHelper.visible = asmSavedState.axesVis;
+    if (asmSavedState.xray !== xrayEnabled) {
+      xrayEnabled = asmSavedState.xray;
+      updateProfileMaterials();
+    }
+    asmSavedState = null;
+  }
+  assemblyBarEl.classList.add('hidden');
+  assemblyLabelCanvas.classList.add('hidden');
+  btnAssemblyMode.classList.remove('active');
+}
+
+function exportAssemblyPng() {
+  if (!currentPayload) return;
+  const viewW = viewportEl.clientWidth;
+  const viewH = viewportEl.clientHeight;
+  const scale = 2;
+  const headerH = 74;
+  const footerH = 76;
+
+  // Ensure clean frame right before compositing (no joint arrows, dots, screws, or axes)
+  jointsGroup.visible = false;
+  annotationsGroup.visible = false;
+  markerGroup.visible = false;
+  groundAxesGroup.visible = false;
+  axesHelper.visible = false;
+  renderer.render(scene, camera);
+
+  const out = document.createElement('canvas');
+  out.width = viewW * scale;
+  out.height = (viewH + headerH + footerH) * scale;
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, out.width, out.height);
+
+  // Header
+  ctx.save();
+  ctx.scale(scale, scale);
+  const titleBase = (orderMeta.customer_name || '').trim() || currentPayload.summary.source_file.replace(/\.scene$/i, '');
+  ctx.fillStyle = '#0f172a';
+  ctx.font = "800 22px 'Microsoft YaHei', 'SimHei', sans-serif";
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${titleBase} — 铝型材组装尺寸标识图`, 24, 30);
+
+  const sz = currentPayload.summary.bounds_mm?.size || [0, 0, 0];
+  const boundsCm = `${Math.round(sz[0] / 10)}×${Math.round(sz[2] / 10)}×${Math.round(sz[1] / 10)} cm`;
+  ctx.fillStyle = '#475569';
+  ctx.font = "600 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+  ctx.fillText(`外框尺寸：${boundsCm}    型材：${orderMeta.profile_finish || ''}    单位：${asmUnit}`, 24, 56);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(20, headerH - 1);
+  ctx.lineTo(viewW - 20, headerH - 1);
+  ctx.stroke();
+  ctx.restore();
+
+  // Main 3D frame + projected 2D labels
+  ctx.drawImage(renderer.domElement, 0, headerH * scale, viewW * scale, viewH * scale);
+  ctx.save();
+  ctx.translate(0, headerH * scale);
+  drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale);
+  ctx.restore();
+
+  // Footer summary strip
+  const { list } = getAssemblyGroups();
+  ctx.save();
+  ctx.scale(scale, scale);
+  const fy = headerH + viewH;
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(20, fy + 1);
+  ctx.lineTo(viewW - 20, fy + 1);
+  ctx.stroke();
+
+  const unitSuffix = asmUnit === 'mm' ? 'mm' : 'cm';
+  ctx.font = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  if (asmLabelMode === 'index') {
+    const colCount = Math.min(6, Math.max(3, Math.floor((viewW - 48) / 145)));
+    const colW = (viewW - 48) / colCount;
+    list.forEach((g, idx) => {
+      const col = idx % colCount;
+      const row = Math.floor(idx / colCount);
+      if (row >= 2) return;
+      const cx = 24 + col * colW;
+      const cy = fy + 24 + row * 28;
+      const badge = CIRCLED_IDX[g.index - 1] || `(${g.index})`;
+      ctx.fillStyle = g.color;
+      ctx.fillText(`${badge} ${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix} ×${g.count}`, cx, cy);
+    });
+  } else {
+    const summaryText = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`).join('  ·  ');
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(`下料汇总：${summaryText}`, 24, fy + 38);
+  }
+  ctx.restore();
+
+  const baseName = currentPayload.summary.source_file.replace(/\.scene$/i, '');
+  const a = document.createElement('a');
+  a.href = out.toDataURL('image/png');
+  a.download = `${baseName}_尺寸标识图.png`;
+  a.click();
+}
+
+btnAssemblyMode.addEventListener('click', () => {
+  if (assemblyMode) exitAssemblyMode();
+  else enterAssemblyMode();
+});
+btnExitAssemblyMode.addEventListener('click', exitAssemblyMode);
+btnExportAssemblyPng.addEventListener('click', exportAssemblyPng);
+assemblyBarEl.querySelectorAll('[data-asm-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    asmLabelMode = btn.dataset.asmMode;
+    assemblyBarEl.querySelectorAll('[data-asm-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+    renderAssemblyOverlay();
+  });
+});
+assemblyBarEl.querySelectorAll('[data-asm-unit]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    asmUnit = btn.dataset.asmUnit;
+    assemblyBarEl.querySelectorAll('[data-asm-unit]').forEach((b) => b.classList.toggle('active', b === btn));
+    renderAssemblyOverlay();
+  });
+});
+assemblyBarEl.querySelectorAll('[data-asm-size]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    asmSize = btn.dataset.asmSize;
+    assemblyBarEl.querySelectorAll('[data-asm-size]').forEach((b) => b.classList.toggle('active', b === btn));
+    renderAssemblyOverlay();
+  });
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+  if (assemblyMode) renderAssemblyOverlay();
+}
+animate();
+
+async function init() {
+  updateToggleButtons();
+  rulesConfig = RULES_CONFIG;
+  bomExtrasConfig = BOM_EXTRAS_DEFAULT;
+  customItems = normalizeExtraToCustom(bomExtrasConfig.extra_items || []);
+  renderBrushButtons();
+
+  // Only expose the anonymized built-in sample (never customer .scene files)
+  cachedSamplesList = [{ filename: 'sample.scene', size_bytes: 17448 }];
+  const recent = loadRecentFiles();
+  renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:sample.scene');
+  if (recent.length > 0 && recent[0].payload) {
+    applyLoadedModel(recent[0].payload, recent[0].filename);
+  } else {
+    await loadSample('sample.scene');
+  }
+}
+
+init().catch((err) => {
+  statusTextEl.textContent = `初始化失败: ${err.message}`;
+});

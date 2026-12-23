@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MayCAD 铝型材加工标注工具</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js",
+        "three/addons/": "./vendor/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top toolbar -->
+    <header class="toolbar">
+      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0</span></div>
+      <div class="toolbar-group">
+        <label class="btn btn-primary" title="打开本地 .scene 文件（也可直接拖入视口）">
+          打开 .scene
+          <input id="fileInput" type="file" accept=".scene" hidden />
+        </label>
+        <div id="recentDropdown" class="dropdown">
+          <button id="recentDropdownBtn" class="btn dropdown-trigger" type="button">
+            <span id="recentDropdownLabel">选择文件...</span>
+            <span class="dropdown-caret">▾</span>
+          </button>
+          <div id="recentDropdownMenu" class="dropdown-menu hidden"></div>
+        </div>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnResetView" class="btn">重置视角</button>
+        <button id="btnToggleXray" class="btn toggle-btn">半透明: 关</button>
+        <button id="btnToggleJoints" class="btn toggle-btn active">节点: 显示</button>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnUndo" class="btn" disabled title="撤销 (Ctrl+Z)">撤销</button>
+        <button id="btnRedo" class="btn" disabled title="重做 (Ctrl+Y)">重做</button>
+        <button id="btnBomModal" class="btn">订单与配件</button>
+        <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
+        <button id="btnAssemblyMode" class="btn">尺寸标识图</button>
+      </div>
+      <div class="toolbar-group">
+        <button id="btnExportProject" class="btn">保存工程</button>
+        <label class="btn" title="打开 .project.json 工程存档">
+          打开工程
+          <input id="projectInput" type="file" accept=".json,.project.json" hidden />
+        </label>
+      </div>
+      <div id="statusText" class="status-text">就绪</div>
+    </header>
+
+    <!-- Persistent brush mode bar -->
+    <nav class="brush-bar" id="brushBar">
+      <span class="brush-label">标注画笔：</span>
+      <button class="brush-btn active" data-brush="inspect">查看/选择</button>
+      <div id="processBrushSlots" class="brush-slots"></div>
+      <button class="brush-btn brush-erase" data-brush="erase">清除标注</button>
+      <span id="brushHint" class="brush-hint">当前为查看模式：点击节点或型材查看详情，或切换上方工艺画笔连续点击标注</span>
+    </nav>
+
+    <!-- Main workspace -->
+    <div class="main-area">
+      <div id="viewport" class="viewport">
+        <canvas id="assemblyLabelCanvas" class="assembly-label-canvas hidden"></canvas>
+        <div id="assemblyBar" class="assembly-bar hidden">
+          <span class="assembly-title">尺寸标识图</span>
+          <div class="assembly-seg">
+            <button class="seg-btn active" data-asm-mode="length">直标长度</button>
+            <button class="seg-btn" data-asm-mode="index">序号对照</button>
+          </div>
+          <div class="assembly-seg">
+            <button class="seg-btn active" data-asm-unit="cm">cm</button>
+            <button class="seg-btn" data-asm-unit="mm">mm</button>
+          </div>
+          <div class="assembly-seg">
+            <button class="seg-btn" data-asm-size="sm">小</button>
+            <button class="seg-btn active" data-asm-size="md">中</button>
+            <button class="seg-btn" data-asm-size="lg">大</button>
+          </div>
+          <button id="btnExportAssemblyPng" class="btn btn-primary">导出组装图 PNG</button>
+          <button id="btnExitAssemblyMode" class="btn">退出标识图</button>
+        </div>
+        <div id="dropOverlay" class="drop-overlay hidden">松开以上传 .scene 文件</div>
+        <div id="hoverTooltip" class="hover-tooltip hidden"></div>
+        <div class="hint-bar">
+          右键拖拽: 旋转 · 滚轮: 缩放 · 左键: 选中/标注 · 中键: 平移 · Shift+左键: 多选 · Ctrl+Z 撤销
+        </div>
+      </div>
+
+      <!-- Right inspector panel -->
+      <aside class="inspector">
+        <div class="inspector-header">
+          <span id="inspectorTitle">模型摘要</span>
+          <button id="btnClearSelection" class="btn-link hidden">返回清单</button>
+        </div>
+        <div id="inspectorBody" class="inspector-body">
+          <p class="muted">请选择样本或上传 .scene 文件。</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- BOM Extras & Order Meta Modal -->
+  <div id="bomModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <span>订单信息、派生五金与自定义配件</span>
+        <button id="btnCloseBom" class="btn-link">关闭</button>
+      </div>
+      <div id="bomModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- One-page Cut List & Machining Sheet Preview Modal -->
+  <div id="sheetModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sheet">
+      <div class="modal-header">
+        <span>一页式《开料与加工单》预览</span>
+        <div class="toolbar-group">
+          <button id="btnToggleSheetUnit" class="btn">单位: cm</button>
+          <button id="btnExportPng" class="btn">导出 PNG</button>
+          <button id="btnExportExcel" class="btn">导出 Excel</button>
+          <button id="btnPrintSheet" class="btn btn-primary">打印 / 导出 PDF</button>
+          <button id="btnCloseSheet" class="btn-link">关闭</button>
+        </div>
+      </div>
+      <div id="sheetPreviewHost" class="sheet-preview-host"></div>
+    </div>
+  </div>
+
+  <!-- Dedicated print container (only visible in @media print) -->
+  <div id="printMount" class="print-mount"></div>
+
+  <script src="./vendor/xlsx.full.min.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

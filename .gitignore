@@ -1,0 +1,15 @@
+# Local environment & OS files
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+tmp/
+
+# Protect customer drawings & project archives
+*.scene
+!frontend/samples/sample.scene
+*.project.json
+*.xlsx

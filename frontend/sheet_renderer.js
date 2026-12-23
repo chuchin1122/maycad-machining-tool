@@ -1,0 +1,383 @@
+/**
+ * Single self-contained pure-vector A4 SVG renderer for the one-page
+ * workshop cut-list & machining sheet (794 x 1123 logical px, zero foreignObject).
+ */
+
+const PAGE_W = 794;
+const PAGE_H = 1123;
+const FONT_FAMILY = "'Microsoft YaHei', 'SimHei', 'PingFang SC', sans-serif";
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fmtLength(mm, unit = 'cm') {
+  const val = Number(mm || 0);
+  if (unit === 'mm') {
+    const r = Math.round(val * 10) / 10;
+    return Number.isInteger(r) ? `${r}mm` : `${r}mm`;
+  }
+  const cm = Math.round((val / 10) * 100) / 100;
+  return Number.isInteger(cm) ? `${cm}` : `${cm}`;
+}
+
+function fmtHoleDist(sf, lengthMm) {
+  const off = Number(sf.offset_mm || 0);
+  const half = Number(lengthMm || 0) / 2;
+  const distLeft = Math.round(off * 10) / 10;
+  const distRight = Math.round((lengthMm - off) * 10) / 10;
+  if (distLeft <= half) {
+    return Number.isInteger(distLeft) ? `${distLeft}mm` : `${distLeft}mm`;
+  }
+  return Number.isInteger(distRight) ? `-${distRight}mm` : `-${distRight}mm`;
+}
+
+function shortSeries(profileType) {
+  const s = String(profileType || '');
+  const m = s.match(/(4040|3030|2020)/);
+  return m ? m[1] : s;
+}
+
+function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSeriesTag = false) {
+  const lenText = fmtLength(grp.length_mm, unit);
+  const seriesPrefix = showSeriesTag ? `[${shortSeries(grp.profile_type)}] ` : '';
+  const titleText = `${seriesPrefix}${lenText} = ${grp.display_expr}`;
+
+  const ef = grp.end_features || {};
+  const hasStartTap = (ef.start || []).length > 0;
+  const hasEndTap = (ef.end || []).length > 0;
+  const sideFeatures = grp.side_features || [];
+
+  const whistleFeats = sideFeatures.filter((sf) => sf.op_type === 'whistle_hole');
+  const csFeats = sideFeatures.filter((sf) => sf.op_type === 'countersunk_through');
+  const thruFeats = sideFeatures.filter((sf) => sf.op_type === 'through_hole');
+
+  const barX = x + 32;
+  const barW = Math.max(140, width - 134);
+  const barY = y + (compact ? 29 : 36);
+  const barH = compact ? 18 : 22;
+  const lengthMm = Math.max(1, Number(grp.length_mm || 1));
+  const mapX = (offsetMm) => {
+    const ratio = Math.max(0.04, Math.min(0.96, Number(offsetMm) / lengthMm));
+    return barX + ratio * barW;
+  };
+
+  let s = '';
+  // Vector circle badge strictly aligned with part title
+  const badgeR = compact ? 9.5 : 11;
+  const badgeCx = x + badgeR;
+  const badgeCy = y + badgeR;
+  s += `<circle cx="${badgeCx}" cy="${badgeCy}" r="${badgeR}" fill="#1e293b"/>`;
+  s += `<text x="${badgeCx}" y="${badgeCy}" text-anchor="middle" dominant-baseline="central" font-size="${compact ? 11.5 : 13.5}" font-weight="700" fill="#ffffff">${esc(grp.group_index)}</text>`;
+  s += `<text x="${x + badgeR * 2 + 9}" y="${badgeCy}" dominant-baseline="central" font-size="${compact ? 13.5 : 15.5}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`;
+
+  // Profile bar rectangle
+  s += `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6" rx="1"/>`;
+
+  // End tap arrows
+  if (hasStartTap) {
+    const ax1 = barX - 24;
+    const ax2 = barX - 5;
+    const ay = barY + barH / 2;
+    s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="2"/>`;
+    s += `<polygon points="${ax2},${ay} ${ax2 - 6},${ay - 4} ${ax2 - 6},${ay + 4}" fill="#1d4ed8"/>`;
+  }
+  if (hasEndTap) {
+    const ax1 = barX + barW + 24;
+    const ax2 = barX + barW + 5;
+    const ay = barY + barH / 2;
+    s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="2"/>`;
+    s += `<polygon points="${ax2},${ay} ${ax2 + 6},${ay - 4} ${ax2 + 6},${ay + 4}" fill="#1d4ed8"/>`;
+  }
+  if (hasStartTap && hasEndTap) {
+    s += `<text x="${barX + barW + 30}" y="${barY + 15}" font-size="10.5" fill="#1d4ed8">两头攻丝</text>`;
+  } else if (hasStartTap || hasEndTap) {
+    s += `<text x="${barX + barW + 30}" y="${barY + 15}" font-size="10.5" fill="#1d4ed8">单端攻丝</text>`;
+  }
+
+  // Paired whistle holes (⊗ on top & bottom edges at unique offsets)
+  if (whistleFeats.length > 0) {
+    const uniqueOffsets = [...new Set(whistleFeats.map((sf) => Number(sf.offset_mm)))].sort((a, b) => a - b);
+    for (const off of uniqueOffsets) {
+      const cx = mapX(off);
+      for (const cy of [barY - 9, barY + barH + 9]) {
+        s += `<circle cx="${cx}" cy="${cy}" r="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>`;
+        s += `<line x1="${cx - 4}" y1="${cy - 4}" x2="${cx + 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
+        s += `<line x1="${cx + 4}" y1="${cy - 4}" x2="${cx - 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
+      }
+    }
+    s += `<text x="${barX + barW + 30}" y="${barY + 15}" font-size="11" font-weight="600" fill="#15803d">正反口哨</text>`;
+  }
+
+  // Main face countersunk holes (◎) + dimension leaders below bar
+  const drawnDimOffsets = [];
+  for (const sf of csFeats) {
+    const cx = mapX(sf.offset_mm);
+    const cy = barY + barH / 2;
+    s += `<circle cx="${cx}" cy="${cy}" r="6.5" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5"/>`;
+    s += `<circle cx="${cx}" cy="${cy}" r="2.8" fill="#1d4ed8"/>`;
+    drawnDimOffsets.push({ cx, label: fmtHoleDist(sf, lengthMm), color: '#1e293b' });
+  }
+
+  // Orthogonal / standalone through-holes (o) along top edge
+  const hasCs = csFeats.length > 0;
+  for (const sf of thruFeats) {
+    const cx = mapX(sf.offset_mm);
+    const cy = barY - 8;
+    s += `<circle cx="${cx}" cy="${cy}" r="4" fill="#ffffff" stroke="#c2410c" stroke-width="1.5"/>`;
+    // Fallback: if this part has NO countersunk holes, still draw dimension leader for through-holes!
+    if (!hasCs) {
+      drawnDimOffsets.push({ cx, label: fmtHoleDist(sf, lengthMm), color: '#c2410c' });
+    }
+  }
+
+  // Draw dashed leader lines & mm distance labels below bar
+  drawnDimOffsets.sort((a, b) => a.cx - b.cx);
+  let lastLabelX = -999;
+  for (const dim of drawnDimOffsets) {
+    const stagger = dim.cx - lastLabelX < 42 ? 12 : 0;
+    const ly = barY + barH + 18 + stagger;
+    lastLabelX = dim.cx;
+    s += `<line x1="${dim.cx}" y1="${barY + barH}" x2="${dim.cx}" y2="${ly - 9}" stroke="#64748b" stroke-width="1" stroke-dasharray="2.5,2.5"/>`;
+    s += `<text x="${dim.cx}" y="${ly}" text-anchor="middle" font-size="10.5" font-weight="600" fill="${dim.color}">${esc(dim.label)}</text>`;
+  }
+
+  return s;
+}
+
+/**
+ * Render one or more self-contained A4 SVG pages:
+ * - <= 7 groups: standard single page
+ * - 8..9 groups: compact single page (still fits cleanly above footer)
+ * - >= 10 groups: automatic multi-page continuation (2-column diagrams from page 2+)
+ */
+export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDataUrl = '') {
+  const order = compiled.order_meta || {};
+  const sets = Math.max(1, Number(order.sets || 1));
+  const customer = String(order.customer_name || '').trim();
+  const dateStr = order.order_date || '';
+  const finish = String(order.profile_finish || '').trim() || '未指定型材';
+
+  const cutSummary = compiled.cut_summary || [];
+  const derivedHw = compiled.hardware_bom?.derived || [];
+  const extraHw = compiled.hardware_bom?.extras || [];
+  const machGroups = compiled.machining_groups || [];
+  const isMixedTypes = new Set(cutSummary.map((r) => r.profile_type)).size > 1;
+
+  const splitX = 334;
+  const fy = PAGE_H - 36;
+  const rx = splitX + 18;
+  const rw = PAGE_W - 32 - rx;
+  const rightTop = 142;
+  const rightAvail = fy - 24 - rightTop;
+
+  // Determine how many groups fit on Page 1
+  const isCompactP1 = machGroups.length >= 8 && machGroups.length <= 9;
+  const p1SlotH = machGroups.length === 0
+    ? 120
+    : isCompactP1
+    ? Math.floor(rightAvail / machGroups.length)
+    : machGroups.length <= 7
+    ? Math.min(122, Math.max(116, Math.floor(rightAvail / machGroups.length)))
+    : 100; // Multi-page: comfortable 9 items on page 1
+
+  const p1Capacity = machGroups.length <= 9 ? machGroups.length : Math.max(1, Math.floor(rightAvail / p1SlotH));
+  const p1Groups = machGroups.slice(0, p1Capacity);
+  const remaining = machGroups.slice(p1Capacity);
+
+  // Split remaining groups into continuation pages (2 columns × 8 rows = 16 per page)
+  const contPerCol = 8;
+  const contPerPage = contPerCol * 2;
+  const contPages = [];
+  for (let i = 0; i < remaining.length; i += contPerPage) {
+    contPages.push(remaining.slice(i, i + contPerPage));
+  }
+  const totalPages = 1 + contPages.length;
+
+  const renderFooter = (pageNum) => {
+    let f = `<line x1="32" y1="${fy - 14}" x2="${PAGE_W - 32}" y2="${fy - 14}" stroke="#cbd5e1" stroke-width="1"/>`;
+    f += `<text x="34" y="${fy}" font-size="10.5" fill="#475569">图例：→/← 端面攻丝   ⊗ 正反双面口哨孔   ◎ 沉头贯穿孔(长螺丝)   o 正交面通孔(短螺丝+弹扣)</text>`;
+    const rightNote = totalPages > 1
+      ? `孔距为距最近端距离，负号表示距右端  |  第 ${pageNum}/${totalPages} 页`
+      : '孔距为距最近端距离，负号表示距右端';
+    f += `<text x="${PAGE_W - 34}" y="${fy}" text-anchor="end" font-size="10.5" fill="#64748b">${esc(rightNote)}</text>`;
+    return f;
+  };
+
+  // --- Page 1 ---
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PAGE_W}" height="${PAGE_H}" viewBox="0 0 ${PAGE_W} ${PAGE_H}" font-family="${FONT_FAMILY}">`;
+  svg += `<rect x="0" y="0" width="${PAGE_W}" height="${PAGE_H}" fill="#ffffff"/>`;
+
+  // Header
+  if (customer) {
+    svg += `<text x="34" y="52" dominant-baseline="central" font-size="31" font-weight="800" fill="#0f172a">${esc(customer)}</text>`;
+  } else {
+    svg += `<text x="34" y="52" dominant-baseline="central" font-size="24" font-weight="700" fill="#94a3b8">未填客户</text>`;
+  }
+  if (dateStr) {
+    svg += `<text x="594" y="52" text-anchor="end" dominant-baseline="central" font-size="25" font-weight="700" fill="#0f172a">${esc(dateStr)}</text>`;
+  }
+  svg += `<rect x="618" y="30" width="142" height="44" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>`;
+  svg += `<text x="689" y="52" text-anchor="middle" dominant-baseline="central" font-size="23" font-weight="800" fill="#1d4ed8">${sets} 套</text>`;
+  svg += `<line x1="32" y1="88" x2="${PAGE_W - 32}" y2="88" stroke="#1e293b" stroke-width="1.8"/>`;
+  svg += `<line x1="${splitX}" y1="88" x2="${splitX}" y2="${PAGE_H - 52}" stroke="#cbd5e1" stroke-width="1.2"/>`;
+
+  // Left Column: Cut List
+  let ly = 116;
+  svg += `<text x="34" y="${ly}" font-size="14" font-weight="700" fill="#0f172a">一、型材下料（单位：${unit}）</text>`;
+  ly += 10;
+  svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#94a3b8" stroke-width="1"/>`;
+  ly += 10;
+  svg += `<rect x="34" y="${ly}" width="${splitX - 52}" height="34" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>`;
+  svg += `<text x="${(34 + splitX - 18) / 2}" y="${ly + 24}" text-anchor="middle" font-size="19" font-weight="800" fill="#92400e">${esc(finish)}</text>`;
+  ly += 56;
+
+  if (cutSummary.length === 0) {
+    svg += `<text x="36" y="${ly}" font-size="12" fill="#64748b">无型材数据</text>`;
+    ly += 22;
+  } else {
+    for (const row of cutSummary) {
+      const seriesPrefix = isMixedTypes ? `[${shortSeries(row.profile_type)}] ` : '';
+      svg += `<text x="38" y="${ly}" font-size="${isMixedTypes ? 14 : 15}" font-weight="700" fill="#0f172a">${esc(seriesPrefix)}${esc(fmtLength(row.length_mm, unit))} = ${esc(row.display_expr)}</text>`;
+      ly += 25;
+    }
+  }
+
+  // Left Column: Hardware BOM
+  ly += 18;
+  svg += `<text x="34" y="${ly}" font-size="14" font-weight="700" fill="#0f172a">二、五金与配件清单</text>`;
+  ly += 10;
+  svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#94a3b8" stroke-width="1"/>`;
+  ly += 22;
+
+  const allHw = [
+    ...derivedHw.map((h) => ({ name: h.name, spec: h.spec, expr: h.display_expr, unit: h.unit || '个' })),
+    ...extraHw
+      .filter((it) => Number(it.total_qty || 0) > 0 || Number(it.per_set_qty || it.qty || 0) > 0)
+      .map((it) => ({ name: it.name, spec: it.spec, expr: it.display_expr, unit: it.unit || '个' })),
+  ];
+  const maxHwY = frameImageDataUrl ? fy - 180 : fy - 30;
+  if (allHw.length === 0) {
+    svg += `<text x="36" y="${ly}" font-size="12" fill="#64748b">暂无配件记录</text>`;
+    ly += 20;
+  } else {
+    for (const h of allHw) {
+      if (ly > maxHwY) break;
+      const label = h.spec ? `${h.name}(${h.spec})` : h.name;
+      svg += `<text x="36" y="${ly}" font-size="12.5" fill="#1e293b">${esc(label)}</text>`;
+      svg += `<text x="${splitX - 18}" y="${ly}" text-anchor="end" font-size="12.5" font-weight="700" fill="#0f172a">${esc(h.expr)} ${esc(h.unit)}</text>`;
+      ly += 21;
+    }
+  }
+
+  // Bottom-left embedded clean 3D frame snapshot
+  if (frameImageDataUrl) {
+    const imgTop = ly + 10;
+    const imgBottom = fy - 24;
+    const availH = imgBottom - imgTop;
+    const availW = splitX - 52;
+    if (availH >= 110 && availW >= 120) {
+      const boxH = Math.min(availH, 320);
+      const boxY = imgBottom - boxH;
+      svg += `<image href="${esc(frameImageDataUrl)}" x="34" y="${boxY}" width="${availW}" height="${boxH}" preserveAspectRatio="xMidYMid meet"/>`;
+    }
+  }
+
+  // Right Column: Machining Diagrams
+  let ry = 116;
+  svg += `<text x="${rx}" y="${ry}" font-size="14" font-weight="700" fill="#0f172a">三、加工简图（仅列有加工件号，单位：${unit} / 孔距 mm）</text>`;
+  ry += 10;
+  svg += `<line x1="${rx}" y1="${ry}" x2="${PAGE_W - 32}" y2="${ry}" stroke="#94a3b8" stroke-width="1"/>`;
+  ry += 16;
+
+  if (p1Groups.length === 0) {
+    svg += `<text x="${rx}" y="${ry + 20}" font-size="12.5" fill="#64748b">当前暂无已标注加工件号，请先在 3D 视图中标注工艺。</text>`;
+  } else {
+    for (const grp of p1Groups) {
+      svg += renderPartDiagramSvg(grp, rx, ry, rw, unit, isCompactP1, isMixedTypes);
+      ry += p1SlotH;
+      svg += `<line x1="${rx}" y1="${ry - (isCompactP1 ? 8 : 12)}" x2="${PAGE_W - 32}" y2="${ry - (isCompactP1 ? 8 : 12)}" stroke="#e2e8f0" stroke-width="1"/>`;
+    }
+  }
+
+  svg += renderFooter(1);
+  svg += `</svg>`;
+
+  const pages = [svg];
+
+  // --- Continuation Pages (2..N): Two-column diagrams ---
+  contPages.forEach((pageGroups, pIdx) => {
+    const pageNum = pIdx + 2;
+    let psvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PAGE_W}" height="${PAGE_H}" viewBox="0 0 ${PAGE_W} ${PAGE_H}" font-family="${FONT_FAMILY}">`;
+    psvg += `<rect x="0" y="0" width="${PAGE_W}" height="${PAGE_H}" fill="#ffffff"/>`;
+
+    // Concise continuation header
+    const custText = customer || '未填客户';
+    psvg += `<text x="34" y="46" dominant-baseline="central" font-size="22" font-weight="800" fill="#0f172a">${esc(custText)}</text>`;
+    if (dateStr) {
+      psvg += `<text x="610" y="46" text-anchor="end" dominant-baseline="central" font-size="18" font-weight="700" fill="#334155">${esc(dateStr)}</text>`;
+    }
+    psvg += `<text x="${PAGE_W - 34}" y="46" text-anchor="end" dominant-baseline="central" font-size="14" font-weight="700" fill="#1d4ed8">续页 ${pageNum}/${totalPages}</text>`;
+    psvg += `<line x1="32" y1="70" x2="${PAGE_W - 32}" y2="70" stroke="#1e293b" stroke-width="1.6"/>`;
+
+    const midX = PAGE_W / 2;
+    psvg += `<line x1="${midX}" y1="84" x2="${midX}" y2="${fy - 22}" stroke="#e2e8f0" stroke-width="1"/>`;
+
+    const colW = midX - 48;
+    const slotH = 114;
+    pageGroups.forEach((grp, idx) => {
+      const col = idx < contPerCol ? 0 : 1;
+      const row = col === 0 ? idx : idx - contPerCol;
+      const gx = col === 0 ? 34 : midX + 16;
+      const gy = 88 + row * slotH;
+      psvg += renderPartDiagramSvg(grp, gx, gy, colW, unit, true, isMixedTypes);
+      psvg += `<line x1="${gx}" y1="${gy + slotH - 12}" x2="${gx + colW}" y2="${gy + slotH - 12}" stroke="#e2e8f0" stroke-width="1"/>`;
+    });
+
+    psvg += renderFooter(pageNum);
+    psvg += `</svg>`;
+    pages.push(psvg);
+  });
+
+  return pages;
+}
+
+export function buildSheetSvgString(compiled, boundsMm, unit = 'cm', frameImageDataUrl = '') {
+  return buildSheetSvgPages(compiled, boundsMm, unit, frameImageDataUrl)[0];
+}
+
+/**
+ * Export the pure SVG string directly to a crisp 2x/3x PNG download via offscreen canvas.
+ */
+export async function exportSvgStringToPng(svgString, filename = '开料加工单.png', scale = 2.5) {
+  const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.decoding = 'async';
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error('SVG 渲染到图片失败'));
+      img.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(PAGE_W * scale);
+    canvas.height = Math.round(PAGE_H * scale);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const pngUrl = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = pngUrl;
+    a.download = filename;
+    a.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}

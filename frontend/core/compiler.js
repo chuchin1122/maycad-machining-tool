@@ -1,0 +1,532 @@
+/**
+ * Pure frontend machining compiler (1:1 port of backend/machining/compiler.py).
+ */
+
+export const OPPOSITE_FACE = { A: 'C', C: 'A', B: 'D', D: 'B' };
+const ORTHOGONAL_GROUP = { A: 'AC', C: 'AC', B: 'BD', D: 'BD' };
+
+const ROT_Y90 = {
+  A: ['D', 1.0],
+  D: ['C', -1.0],
+  C: ['B', 1.0],
+  B: ['A', -1.0],
+};
+
+const FLIP_Z180 = {
+  A: ['C', 1.0],
+  C: ['A', 1.0],
+  B: ['B', -1.0],
+  D: ['D', -1.0],
+};
+
+function round2(v) {
+  const r = Math.round(Number(v) * 100) / 100;
+  return r === 0 ? 0.0 : r;
+}
+
+function deepClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function resolveProfileRules(profileType, rules) {
+  const profilesCfg = rules.profiles || {};
+  if (profilesCfg[profileType]) return profilesCfg[profileType];
+  const m = String(profileType || '').match(/(4040|3030|2020)/);
+  if (m && profilesCfg[m[1]]) return profilesCfg[m[1]];
+  return profilesCfg.default || {};
+}
+
+function applyRotY(face, crossOffset, steps) {
+  let f = face;
+  let c = crossOffset;
+  for (let i = 0; i < (steps % 4); i++) {
+    const [nf, sign] = ROT_Y90[f];
+    f = nf;
+    c *= sign;
+  }
+  return [f, c];
+}
+
+export function computeCanonicalSignature(profileEntry) {
+  const sectionW = Number(profileEntry.section_w);
+  const sectionH = Number(profileEntry.section_h);
+  const lengthMm = Number(profileEntry.length_mm);
+  const isSquare = Math.abs(sectionW - sectionH) < 1e-3;
+  const rotSteps = isSquare ? [0, 1, 2, 3] : [0, 2];
+
+  const endStart = profileEntry.end_features.start;
+  const endEnd = profileEntry.end_features.end;
+  const sideFeatures = profileEntry.side_features;
+
+  const candidates = [];
+  for (const flip of [false, true]) {
+    for (const k of rotSteps) {
+      const sFeats = (flip ? endEnd : endStart).map((f) => f.op_type).sort();
+      const eFeats = (flip ? endStart : endEnd).map((f) => f.op_type).sort();
+
+      const transformed = sideFeatures.map((sf) => {
+        let face = sf.face;
+        let offset = Number(sf.offset_mm);
+        let cross = Number(sf.cross_offset_mm || 0);
+        let toFace = sf.through_to_face || '';
+
+        if (flip) {
+          offset = lengthMm - offset;
+          const [nf, s1] = FLIP_Z180[face];
+          face = nf;
+          cross *= s1;
+          if (FLIP_Z180[toFace]) toFace = FLIP_Z180[toFace][0];
+        }
+        const [rf, rc] = applyRotY(face, cross, k);
+        face = rf;
+        cross = rc;
+        if (ROT_Y90[toFace]) toFace = applyRotY(toFace, 0, k)[0];
+
+        return [face, round2(offset), round2(cross), sf.op_type, toFace];
+      });
+
+      transformed.sort((a, b) => {
+        for (let i = 0; i < 5; i++) {
+          if (a[i] < b[i]) return -1;
+          if (a[i] > b[i]) return 1;
+        }
+        return 0;
+      });
+
+      // Match Python json.dumps(..., sort_keys=True) key order: e, f, h, l, s, t, w
+      const payload = {
+        e: eFeats,
+        f: transformed,
+        h: round2(sectionH),
+        l: round2(lengthMm),
+        s: sFeats,
+        t: profileEntry.profile_type,
+        w: round2(sectionW),
+      };
+      candidates.push(JSON.stringify(payload));
+    }
+  }
+  candidates.sort();
+  return candidates[0];
+}
+
+function nearestEndInfo(offsetMm, lengthMm) {
+  const dStart = offsetMm;
+  const dEnd = lengthMm - offsetMm;
+  if (dStart <= dEnd) return ['start', round2(dStart)];
+  return ['end', round2(dEnd)];
+}
+
+function makeSideFeature({ face, offsetMm, lengthMm, crossOffsetMm, opType, params, source, throughToFace = null, throughDirection = null, note = '' }) {
+  const off = round2(offsetMm);
+  const [nearestEnd, nearestDist] = nearestEndInfo(off, lengthMm);
+  return {
+    face,
+    offset_mm: off,
+    nearest_end: nearestEnd,
+    nearest_end_dist_mm: nearestDist,
+    cross_offset_mm: round2(crossOffsetMm),
+    op_type: opType,
+    through_to_face: throughToFace,
+    through_direction: throughDirection,
+    params: deepClone(params || {}),
+    source,
+    note,
+  };
+}
+
+function formatQtyExpr(perSet, sets, spare, multiply = true) {
+  if (!multiply) {
+    const total = perSet + spare;
+    return spare > 0 ? `${perSet} + ${spare}备 = ${total}` : `${total}`;
+  }
+  const total = perSet * sets + spare;
+  if (sets <= 1 && spare === 0) return `${total}`;
+  if (sets <= 1 && spare > 0) return `${perSet} + ${spare}备 = ${total}`;
+  if (spare === 0) return `${perSet} × ${sets} = ${total}`;
+  return `${perSet} × ${sets} + ${spare}备 = ${total}`;
+}
+
+function detectConflicts(profileMachining, minSpacingMm) {
+  const conflicts = [];
+  for (const [pid, pdata] of Object.entries(profileMachining)) {
+    const lengthMm = pdata.length_mm;
+    const sideFeats = pdata.side_features;
+
+    for (const sf of sideFeats) {
+      if (sf.offset_mm < 0 || sf.offset_mm > lengthMm) {
+        conflicts.push({
+          type: 'out_of_bounds',
+          severity: 'error',
+          profile_id: pid,
+          face: sf.face,
+          offset_mm: sf.offset_mm,
+          sources: [sf.source],
+          message: `型材 #${pid} 面 ${sf.face} 孔位 ${sf.offset_mm.toFixed(2)}mm 超出长度范围 [0, ${lengthMm.toFixed(2)}]mm`,
+        });
+      }
+    }
+
+    const perFace = { A: [], B: [], C: [], D: [] };
+    for (const sf of sideFeats) {
+      perFace[sf.face].push(sf);
+      if (sf.through_to_face && perFace[sf.through_to_face]) {
+        perFace[sf.through_to_face].push(sf);
+      }
+    }
+
+    const seenPairs = new Set();
+    for (const [face, hits] of Object.entries(perFace)) {
+      hits.sort((a, b) => a.offset_mm - b.offset_mm);
+      for (let i = 0; i < hits.length; i++) {
+        for (let j = i + 1; j < hits.length; j++) {
+          const a = hits[i];
+          const b = hits[j];
+          if (a.source === b.source && a.face === b.face) continue;
+          const dist = Math.abs(b.offset_mm - a.offset_mm);
+          if (dist < minSpacingMm) {
+            const pairKey = `${face}|${[a.source, b.source].sort().join('|')}`;
+            if (seenPairs.has(pairKey)) continue;
+            seenPairs.add(pairKey);
+            conflicts.push({
+              type: 'hole_spacing',
+              severity: 'warning',
+              profile_id: pid,
+              face,
+              offset_mm: round2(a.offset_mm),
+              spacing_mm: round2(dist),
+              sources: [a.source, b.source],
+              message: `型材 #${pid} 面 ${face} 两孔间距过近: ${a.offset_mm.toFixed(2)}mm 与 ${b.offset_mm.toFixed(2)}mm (间距 ${dist.toFixed(2)}mm < ${minSpacingMm.toFixed(1)}mm)`,
+            });
+          }
+        }
+      }
+    }
+
+    // Orthogonal overlap ONLY when BOTH features are countersunk_through
+    const acThrough = sideFeats.filter((sf) => sf.op_type === 'countersunk_through' && sf.through_to_face && ORTHOGONAL_GROUP[sf.face] === 'AC');
+    const bdThrough = sideFeats.filter((sf) => sf.op_type === 'countersunk_through' && sf.through_to_face && ORTHOGONAL_GROUP[sf.face] === 'BD');
+    for (const a of acThrough) {
+      for (const b of bdThrough) {
+        const dist = Math.abs(a.offset_mm - b.offset_mm);
+        if (dist < minSpacingMm) {
+          conflicts.push({
+            type: 'orthogonal_overlap',
+            severity: 'warning',
+            profile_id: pid,
+            face: `${a.face}/${b.face}`,
+            offset_mm: round2(a.offset_mm),
+            spacing_mm: round2(dist),
+            sources: [a.source, b.source],
+            message: `型材 #${pid} 正交贯穿孔干涉预警: 面 ${a.face} (${a.offset_mm.toFixed(2)}mm) 与面 ${b.face} (${b.offset_mm.toFixed(2)}mm) 间距 ${dist.toFixed(2)}mm < ${minSpacingMm.toFixed(1)}mm`,
+          });
+        }
+      }
+    }
+  }
+  return conflicts;
+}
+
+export function compileMachining(model, joints, annotations, manualHoles, rules, bomExtras = {}, orderMeta = {}) {
+  annotations = annotations || {};
+  manualHoles = manualHoles || [];
+  bomExtras = bomExtras || {};
+  const sets = Math.max(1, parseInt(orderMeta?.sets, 10) || 1);
+  const normalizedOrderMeta = {
+    customer_name: String(orderMeta?.customer_name || ''),
+    order_date: String(orderMeta?.order_date || ''),
+    profile_finish: String(orderMeta?.profile_finish || ''),
+    sets,
+  };
+
+  const processesCfg = rules.processes || {};
+  const minSpacingMm = Number(rules.safety?.min_hole_spacing_mm ?? 15.0);
+
+  const profiles = model.profiles || [];
+  const profilesById = new Map(profiles.map((p) => [String(p.id), p]));
+  const jointsById = new Map((joints || []).map((j) => [String(j.joint_id), j]));
+
+  const profileMachining = {};
+  for (const p of profiles) {
+    const pid = String(p.id);
+    profileMachining[pid] = {
+      profile_id: pid,
+      profile_type: p.profile_type,
+      section_w: Number(p.section_w),
+      section_h: Number(p.section_h),
+      length_mm: Number(p.length_mm),
+      bom_exclude: Boolean(p.bom_exclude),
+      end_features: { start: [], end: [] },
+      side_features: [],
+      canonical_signature: '',
+    };
+  }
+
+  const hwTotals = new Map();
+  const byProcess = {};
+  for (const k of Object.keys(processesCfg)) byProcess[k] = 0;
+  let annotatedCount = 0;
+
+  for (const [jid, ann] of Object.entries(annotations)) {
+    const joint = jointsById.get(String(jid));
+    if (!joint || !ann || typeof ann !== 'object') continue;
+    const processKey = String(ann.process || '').trim();
+    const procDef = processesCfg[processKey];
+    if (!procDef) continue;
+
+    annotatedCount += 1;
+    byProcess[processKey] = (byProcess[processKey] || 0) + 1;
+
+    const srcId = String(joint.src_profile_id);
+    const dstId = String(joint.dst_profile_id);
+    const srcP = profilesById.get(srcId);
+    const dstP = profilesById.get(dstId);
+    const srcRules = resolveProfileRules(srcP.profile_type, rules)[processKey] || {};
+    const dstRules = resolveProfileRules(dstP.profile_type, rules)[processKey] || {};
+
+    for (const fdef of procDef.features || []) {
+      const targetKind = fdef.target;
+      const faceSelector = fdef.face_selector;
+      const opType = String(fdef.op_type);
+
+      if (targetKind === 'src') {
+        const entry = profileMachining[srcId];
+        const params = deepClone(srcRules[opType] || {});
+        const srcEnd = joint.src_end;
+        const srcLen = Number(srcP.length_mm);
+
+        if (faceSelector === 'src_contact_end') {
+          entry.end_features[srcEnd].push({ op_type: opType, params, source: joint.joint_id });
+        } else if (faceSelector === 'src_pair_configurable') {
+          const pairStr = String(ann.whistle_face_pair || procDef.default_face_pair || 'A+C').toUpperCase();
+          let faces = pairStr.split('+').map((s) => s.trim()).filter((f) => ['A', 'B', 'C', 'D'].includes(f));
+          const fs = new Set(faces);
+          const isAC = fs.size === 2 && fs.has('A') && fs.has('C');
+          const isBD = fs.size === 2 && fs.has('B') && fs.has('D');
+          if (!isAC && !isBD) faces = ['A', 'C'];
+          const distFromEnd = Number(params.dist_from_end_mm ?? 33.0);
+          const offsetMm = srcEnd === 'start' ? distFromEnd : srcLen - distFromEnd;
+          for (const face of faces) {
+            entry.side_features.push(makeSideFeature({
+              face,
+              offsetMm,
+              lengthMm: srcLen,
+              crossOffsetMm: 0.0,
+              opType,
+              params,
+              source: joint.joint_id,
+            }));
+          }
+        }
+      } else if (targetKind === 'dst') {
+        const entry = profileMachining[dstId];
+        const params = deepClone(dstRules[opType] || {});
+        const dstLen = Number(dstP.length_mm);
+        const dstFace = String(joint.dst_face);
+        const dstOffset = Number(joint.dst_offset_mm);
+        const dstCross = Number(joint.dst_cross_offset_mm || 0);
+
+        let entryFace = dstFace;
+        let throughToFace = null;
+        let throughDirection = null;
+        if (faceSelector === 'dst_opposite_face') {
+          entryFace = OPPOSITE_FACE[dstFace];
+          throughToFace = dstFace;
+          throughDirection = [...joint.normal_xyz];
+        }
+        entry.side_features.push(makeSideFeature({
+          face: entryFace,
+          offsetMm: dstOffset,
+          lengthMm: dstLen,
+          crossOffsetMm: dstCross,
+          opType,
+          params,
+          source: joint.joint_id,
+          throughToFace,
+          throughDirection,
+        }));
+      }
+    }
+
+    for (const hdef of procDef.hardware || []) {
+      const hkey = String(hdef.key || '');
+      const hname = String(hdef.name || hkey);
+      const qty = parseInt(hdef.qty, 10) || 1;
+      const hspecCfg = srcRules[hkey] || dstRules[hkey] || {};
+      const spec = String(hspecCfg.spec || '');
+      const mapKey = `${hkey}|${hname}|${spec}`;
+      const prev = hwTotals.get(mapKey) || { key: hkey, name: hname, spec, qty: 0 };
+      prev.qty += qty;
+      hwTotals.set(mapKey, prev);
+    }
+  }
+
+  for (const mh of manualHoles) {
+    if (!mh || typeof mh !== 'object') continue;
+    const pid = String(mh.profile_id || '');
+    if (!profileMachining[pid]) continue;
+    const face = String(mh.face || 'A').toUpperCase();
+    if (!['A', 'B', 'C', 'D'].includes(face)) continue;
+    const entry = profileMachining[pid];
+    const opType = String(mh.op_type || 'through_hole');
+    const throughToFace = opType === 'countersunk_through' ? OPPOSITE_FACE[face] : null;
+    const targetFaces = opType === 'whistle_hole' ? [face, OPPOSITE_FACE[face]] : [face];
+    for (const tf of targetFaces) {
+      entry.side_features.push(makeSideFeature({
+        face: tf,
+        offsetMm: Number(mh.offset_mm || 0),
+        lengthMm: entry.length_mm,
+        crossOffsetMm: Number(mh.cross_offset_mm || 0),
+        opType,
+        params: mh.params || {},
+        source: `manual:${mh.id || 'unknown'}`,
+        throughToFace,
+        note: String(mh.note || ''),
+      }));
+    }
+  }
+
+  for (const pdata of Object.values(profileMachining)) {
+    pdata.side_features.sort((a, b) => {
+      if (a.face !== b.face) return a.face.localeCompare(b.face);
+      if (a.offset_mm !== b.offset_mm) return a.offset_mm - b.offset_mm;
+      return a.source.localeCompare(b.source);
+    });
+    pdata.canonical_signature = computeCanonicalSignature(pdata);
+  }
+
+  const spareDefaults = bomExtras.spare_defaults || {};
+  const spareOverrides = bomExtras.spare_overrides || {};
+  const derivedOverrides = bomExtras.derived_overrides || {};
+
+  const derivedList = Array.from(hwTotals.values())
+    .sort((a, b) => a.key.localeCompare(b.key) || a.name.localeCompare(b.name) || a.spec.localeCompare(b.spec))
+    .map((item) => {
+      const ov = derivedOverrides[item.key] || {};
+      const finalName = String(ov.name || item.name);
+      const finalSpec = String(ov.spec !== undefined ? ov.spec : item.spec);
+      let spareQty = 0;
+      if (ov.spare_qty !== undefined && ov.spare_qty !== null) {
+        spareQty = Math.max(0, parseInt(ov.spare_qty, 10) || 0);
+      } else if (spareOverrides[item.key] !== undefined) {
+        spareQty = Math.max(0, parseInt(spareOverrides[item.key], 10) || 0);
+      } else if (item.qty > 0) {
+        spareQty = Math.max(0, parseInt(spareDefaults[item.key], 10) || 0);
+      }
+      const netTotal = item.qty * sets;
+      return {
+        key: item.key,
+        name: finalName,
+        spec: finalSpec,
+        unit: String(ov.unit || '个'),
+        per_set_qty: item.qty,
+        net_qty: netTotal,
+        spare_qty: spareQty,
+        total_qty: netTotal + spareQty,
+        multiply_by_sets: true,
+        display_expr: formatQtyExpr(item.qty, sets, spareQty, true),
+      };
+    });
+
+  const rawCustom = Array.isArray(bomExtras.custom_items)
+    ? bomExtras.custom_items
+    : (bomExtras.extra_items || []);
+  const extraItems = rawCustom.map((it, idx) => {
+    const perSet = Math.max(0, parseInt(it.per_set_qty ?? it.qty ?? 0, 10) || 0);
+    const mult = Boolean(it.multiply_by_sets);
+    const spare = Math.max(0, parseInt(it.spare_qty || 0, 10) || 0);
+    const total = (mult ? perSet * sets : perSet) + spare;
+    return {
+      id: String(it.id || it.key || `ext_${idx + 1}`),
+      key: String(it.key || it.id || `ext_${idx + 1}`),
+      name: String(it.name || ''),
+      spec: String(it.spec || ''),
+      unit: String(it.unit || '个'),
+      per_set_qty: perSet,
+      qty: perSet,
+      multiply_by_sets: mult,
+      spare_qty: spare,
+      total_qty: total,
+      display_expr: formatQtyExpr(perSet, sets, spare, mult),
+    };
+  });
+
+  const cutMap = new Map();
+  for (const pdata of Object.values(profileMachining)) {
+    if (pdata.bom_exclude) continue;
+    const lenR = round2(pdata.length_mm);
+    const key = `${pdata.profile_type}|${lenR}`;
+    const prev = cutMap.get(key) || { profile_type: pdata.profile_type, length_mm: lenR, cnt: 0 };
+    prev.cnt += 1;
+    cutMap.set(key, prev);
+  }
+  const cutSummary = Array.from(cutMap.values())
+    .sort((a, b) => a.length_mm - b.length_mm || a.profile_type.localeCompare(b.profile_type))
+    .map((r) => ({
+      profile_type: r.profile_type,
+      length_mm: r.length_mm,
+      per_set_qty: r.cnt,
+      total_qty: r.cnt * sets,
+      display_expr: formatQtyExpr(r.cnt, sets, 0, true),
+    }));
+
+  const machMap = new Map();
+  for (const [pid, pdata] of Object.entries(profileMachining)) {
+    const hasTap = pdata.end_features.start.length > 0 || pdata.end_features.end.length > 0;
+    const hasSide = pdata.side_features.length > 0;
+    if (!hasTap && !hasSide) continue;
+    const sig = pdata.canonical_signature;
+    if (!machMap.has(sig)) {
+      machMap.set(sig, {
+        canonical_signature: sig,
+        profile_type: pdata.profile_type,
+        section_w: pdata.section_w,
+        section_h: pdata.section_h,
+        length_mm: pdata.length_mm,
+        per_set_qty: 0,
+        sample_profile_id: pid,
+        end_features: deepClone(pdata.end_features),
+        side_features: deepClone(pdata.side_features),
+      });
+    }
+    machMap.get(sig).per_set_qty += 1;
+  }
+
+  const machiningGroups = Array.from(machMap.values())
+    .sort((a, b) => {
+      if (a.length_mm !== b.length_mm) return a.length_mm - b.length_mm;
+      const aw = a.side_features.some((sf) => sf.op_type === 'whistle_hole') ? 0 : 1;
+      const bw = b.side_features.some((sf) => sf.op_type === 'whistle_hole') ? 0 : 1;
+      if (aw !== bw) return aw - bw;
+      return a.sample_profile_id.localeCompare(b.sample_profile_id);
+    })
+    .map((grp, idx) => ({
+      ...grp,
+      group_index: idx + 1,
+      total_qty: grp.per_set_qty * sets,
+      display_expr: formatQtyExpr(grp.per_set_qty, sets, 0, true),
+    }));
+
+  const conflicts = detectConflicts(profileMachining, minSpacingMm);
+
+  return {
+    rules_version: rules.rules_version || '',
+    order_meta: normalizedOrderMeta,
+    profile_machining: profileMachining,
+    cut_summary: cutSummary,
+    machining_groups: machiningGroups,
+    hardware_bom: {
+      derived: derivedList,
+      extras: extraItems,
+    },
+    conflicts,
+    stats: {
+      total_joints: (joints || []).length,
+      annotated_joints: annotatedCount,
+      unannotated_joints: (joints || []).length - annotatedCount,
+      by_process: byProcess,
+      manual_holes_count: manualHoles.length,
+      conflict_count: conflicts.length,
+    },
+  };
+}
