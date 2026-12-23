@@ -95,7 +95,7 @@ maycad-machining-tool/
     │   ├── compiler.js        # Machining compiler, SO(3) grouping & conflicts
     │   └── excel_exporter.js  # Client-side Excel (.xlsx) exporter
     ├── samples/
-    │   └── sample.scene       # Anonymized built-in demo file
+    │   └── sample-*.scene     # 5 built-in demo scenes (2020/3030/4040 & mixed)
     └── vendor/
         ├── three.module.js    # Three.js (0.188.0)
         ├── three.core.js

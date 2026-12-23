@@ -95,7 +95,7 @@ maycad-machining-tool/
     │   ├── compiler.js        # 加工特征编译、SO(3) 签名合并与冲突检查
     │   └── excel_exporter.js  # 纯前端 Excel (.xlsx) 导出
     ├── samples/
-    │   └── sample.scene       # 内置脱敏演示样本
+    │   └── sample-*.scene     # 5 个内置演示样本（2020/3030/4040 及混搭）
     └── vendor/
         ├── three.module.js    # Three.js (0.188.0)
         ├── three.core.js

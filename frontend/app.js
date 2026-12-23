@@ -3036,7 +3036,6 @@ async function init() {
 
   // Built-in anonymized samples (never customer .scene files)
   cachedSamplesList = [
-    { filename: 'sample.scene', size_bytes: 17448 },
     { filename: 'sample-2020.scene', size_bytes: 9729 },
     { filename: 'sample-3030.scene', size_bytes: 12603 },
     { filename: 'sample-4040.scene', size_bytes: 11181 },
@@ -3044,11 +3043,11 @@ async function init() {
     { filename: 'sample-4040-4080-mix.scene', size_bytes: 12628 },
   ];
   const recent = loadRecentFiles();
-  renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:sample.scene');
+  renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:sample-3030-3060-mix.scene');
   if (recent.length > 0 && recent[0].payload) {
     applyLoadedModel(recent[0].payload, recent[0].filename);
   } else {
-    await loadSample('sample.scene');
+    await loadSample('sample-3030-3060-mix.scene');
   }
 }
 
