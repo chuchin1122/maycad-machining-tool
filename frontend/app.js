@@ -5,7 +5,7 @@ import { PROJECT_SCHEMA_VERSION } from './core/constants.js';
 import { RULES_CONFIG, BOM_EXTRAS_DEFAULT } from './core/rules.js';
 import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
-import { compileMachining } from './core/compiler.js';
+import { compileMachining, getDefaultWhistleFaceCount } from './core/compiler.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
 
 // DOM elements
@@ -1048,10 +1048,10 @@ function rebuildJointAndAnnotationVisuals() {
       if (srcP) {
         const pairStr = ann.whistle_face_pair || getValidWhistleFacePair(srcP, dstP);
         let faces = pairStr.split('+').map((s) => s.trim()).filter(Boolean);
-        const isSquareSrc = Math.abs(Number(srcP.section_w) - Number(srcP.section_h)) <= 1.0;
+        const defaultCount = getDefaultWhistleFaceCount(srcP, pairStr);
         const faceCount = ann.whistle_face_count !== undefined
           ? (Number(ann.whistle_face_count) === 2 ? 2 : 1)
-          : (isSquareSrc ? 2 : 1);
+          : defaultCount;
         const relSlot = new THREE.Vector3(...j.contact_point_xyz).sub(new THREE.Vector3(...srcP.start_xyz));
         if (faceCount === 1 && faces.length === 2) {
           let sideIdx = 0;
@@ -1338,20 +1338,20 @@ function applyProcessToJoints(jointIdList, processKey) {
       const jObj = currentPayload?.joints?.find((x) => x.joint_id === jid);
       const srcP = jObj ? getProfileById(jObj.src_profile_id) : null;
       const dstP = jObj ? getProfileById(jObj.dst_profile_id) : null;
-      const isSquare = srcP ? Math.abs(Number(srcP.section_w) - Number(srcP.section_h)) <= 1.0 : true;
+      const autoPair = getValidWhistleFacePair(srcP, dstP);
+      const effectivePair = prev?.whistle_face_pair || autoPair;
+      const defaultCount = getDefaultWhistleFaceCount(srcP, effectivePair);
 
       if (!prev || prev.process !== 'double_whistle_hole') {
-        const autoPair = getValidWhistleFacePair(srcP, dstP);
-        if (isSquare) {
-          // Square single-slot profile (2020/3030/4040): default to 2-face double whistle on valid slot-parallel pair
+        if (defaultCount === 2) {
+          // slotsAlongNormal === 1 (hole centered between opposite faces): default to 2-face double whistle
           annotations[jid] = {
             process: processKey,
             whistle_face_pair: autoPair,
             whistle_face_count: 2,
           };
         } else {
-          // Rectangular multi-slot profile (2040/3060/4080): default to 1-face,
-          // positive/upper slot -> first face, negative/lower slot -> second face
+          // slotsAlongNormal >= 2 (offset toward one side): default to 1-face on the nearer side
           const firstFace = autoPair.split('+')[0];
           const fi0 = srcP ? getFaceInfoOnProfile(srcP, firstFace) : null;
           const relSlot = (srcP && jObj)
@@ -1371,8 +1371,8 @@ function applyProcessToJoints(jointIdList, processKey) {
             whistle_single_side: singleSide,
           };
         }
-      } else if (isSquare) {
-        // Square cycle: 2-face -> 1-face -> clear
+      } else if (defaultCount === 2) {
+        // Default 2-face cycle: 2 -> 1 -> clear
         if (Number(prev.whistle_face_count) === 2) {
           annotations[jid] = {
             ...prev,
@@ -1383,7 +1383,7 @@ function applyProcessToJoints(jointIdList, processKey) {
           delete annotations[jid];
         }
       } else {
-        // Rectangular cycle: 1-face -> 2-face -> clear
+        // Default 1-face cycle: 1 -> 2 -> clear
         if (Number(prev.whistle_face_count) !== 2) {
           annotations[jid] = {
             ...prev,
@@ -1456,9 +1456,16 @@ function renderInspector() {
 
     let whistleSwitchHtml = '';
     if (ids.some((id) => annotations[id]?.process === 'double_whistle_hole')) {
-      const sampleAnn = annotations[ids.find((id) => annotations[id]?.process === 'double_whistle_hole')] || {};
-      const curPair = sampleAnn.whistle_face_pair === 'A+C' ? 'A+C' : 'B+D';
-      const curCount = Number(sampleAnn.whistle_face_count) === 2 ? 2 : 1;
+      const sampleId = ids.find((id) => annotations[id]?.process === 'double_whistle_hole');
+      const sampleAnn = annotations[sampleId] || {};
+      const sampleJoint = currentPayload?.joints?.find((x) => x.joint_id === sampleId);
+      const sampleSrc = sampleJoint ? getProfileById(sampleJoint.src_profile_id) : null;
+      const sampleDst = sampleJoint ? getProfileById(sampleJoint.dst_profile_id) : null;
+      const autoPair = getValidWhistleFacePair(sampleSrc, sampleDst);
+      const curPair = sampleAnn.whistle_face_pair === 'A+C' ? 'A+C' : (sampleAnn.whistle_face_pair === 'B+D' ? 'B+D' : autoPair);
+      const curCount = sampleAnn.whistle_face_count !== undefined
+        ? (Number(sampleAnn.whistle_face_count) === 2 ? 2 : 1)
+        : getDefaultWhistleFaceCount(sampleSrc, curPair);
       const curSide = Number(sampleAnn.whistle_single_side) === 1 ? 1 : 0;
       const pairFaces = curPair.split('+');
       const singleSideBtn = curCount === 1

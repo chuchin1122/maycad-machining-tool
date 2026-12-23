@@ -18,6 +18,47 @@ function getBaseModule(sectionW, sectionH) {
   return rawBase;
 }
 
+export function getValidWhistleFacePair(srcProfile, dstProfile) {
+  if (!srcProfile || !dstProfile) return 'B+D';
+  const ax = srcProfile.axis_x;
+  const az = srcProfile.axis_z;
+  const dstAxis = dstProfile.axis_y;
+  if (!Array.isArray(ax) || !Array.isArray(az) || !Array.isArray(dstAxis)) return 'B+D';
+  const scoreAC = Math.abs(ax[0] * dstAxis[0] + ax[1] * dstAxis[1] + ax[2] * dstAxis[2]);
+  const scoreBD = Math.abs(az[0] * dstAxis[0] + az[1] * dstAxis[1] + az[2] * dstAxis[2]);
+  return scoreAC >= scoreBD ? 'A+C' : 'B+D';
+}
+
+export function getDefaultWhistleFaceCount(srcProfile, facePair) {
+  if (!srcProfile) return 2;
+  const w = Number(srcProfile.section_w || 0);
+  const h = Number(srcProfile.section_h || 0);
+  const base = getBaseModule(w, h);
+  if (base <= 0) return 2;
+  const isAC = String(facePair || 'B+D').toUpperCase().startsWith('A');
+  const thicknessAlongNormal = isAC ? w : h;
+  const slotsAlongNormal = Math.max(1, Math.round(thicknessAlongNormal / base));
+  return slotsAlongNormal === 1 ? 2 : 1;
+}
+
+function resolveWhistleAnnotation(ann, srcProfile, dstProfile) {
+  const autoPair = getValidWhistleFacePair(srcProfile, dstProfile);
+  const pairStr = String(ann?.whistle_face_pair || autoPair).toUpperCase();
+  let faces = pairStr.split('+').map((s) => s.trim()).filter((f) => ['A', 'B', 'C', 'D'].includes(f));
+  const fs = new Set(faces);
+  const isAC = fs.size === 2 && fs.has('A') && fs.has('C');
+  const isBD = fs.size === 2 && fs.has('B') && fs.has('D');
+  if (!isAC && !isBD) {
+    faces = autoPair.split('+');
+  }
+  const normalizedPair = faces.join('+');
+  const defaultCount = getDefaultWhistleFaceCount(srcProfile, normalizedPair);
+  const faceCount = ann?.whistle_face_count !== undefined
+    ? (Number(ann.whistle_face_count) === 2 ? 2 : 1)
+    : defaultCount;
+  return { pair: normalizedPair, faces, faceCount };
+}
+
 function getFaceSlotCenters(dstProfile, dstFace) {
   const w = Number(dstProfile?.section_w || 0);
   const h = Number(dstProfile?.section_h || 0);
@@ -375,13 +416,8 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
             cross_offset_mm: round2(majorSlotCross),
           });
         } else if (faceSelector === 'src_pair_configurable') {
-          const pairStr = String(ann.whistle_face_pair || 'B+D').toUpperCase();
-          let faces = pairStr.split('+').map((s) => s.trim()).filter((f) => ['A', 'B', 'C', 'D'].includes(f));
-          const fs = new Set(faces);
-          const isAC = fs.size === 2 && fs.has('A') && fs.has('C');
-          const isBD = fs.size === 2 && fs.has('B') && fs.has('D');
-          if (!isAC && !isBD) faces = ['B', 'D'];
-          const faceCount = Number(ann.whistle_face_count) === 2 ? 2 : 1;
+          const { faces: resolvedFaces, faceCount } = resolveWhistleAnnotation(ann, srcP, dstP);
+          let faces = resolvedFaces;
           if (faceCount === 1) {
             const sideIdx = Number(ann.whistle_single_side) === 1 ? 1 : 0;
             faces = [faces[sideIdx]];
@@ -442,7 +478,7 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
       const hname = String(hdef.name || hkey);
       let qty = parseInt(hdef.qty, 10) || 1;
       if (processKey === 'double_whistle_hole' && hkey === 'whistle_connector') {
-        qty = Number(ann.whistle_face_count) === 2 ? 2 : 1;
+        qty = resolveWhistleAnnotation(ann, srcP, dstP).faceCount;
       }
       const hspecCfg = srcRules[hkey] || dstRules[hkey] || {};
       const spec = String(hspecCfg.spec || '');
@@ -612,8 +648,8 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
 
     // 1. Slot-parallel check: selected whistle face normal must be parallel to dst axis
     if (srcProfile && Array.isArray(dstProfile.axis_y)) {
-      const pairStr = String(ann.whistle_face_pair || 'B+D').toUpperCase();
-      const firstFace = pairStr.startsWith('A') || pairStr.includes('A') ? 'A' : 'B';
+      const { pair } = resolveWhistleAnnotation(ann, srcProfile, dstProfile);
+      const firstFace = pair.startsWith('A') ? 'A' : 'B';
       const selNormal = firstFace === 'A' ? srcProfile.axis_x : srcProfile.axis_z;
       const dstAxis = dstProfile.axis_y;
       if (Array.isArray(selNormal) && selNormal.length === 3 && dstAxis.length === 3) {
