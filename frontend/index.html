@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.11</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.12</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -44,7 +44,7 @@
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
         <button id="btnUndo" class="btn" disabled title="撤销 (Ctrl+Z)">撤销</button>
-        <button id="btnRedo" class="btn" disabled title="重做 (Ctrl+Y)">重做</button>
+        <button id="btnRedo" class="btn" disabled title="恢复 (Ctrl+Y)">恢复</button>
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
@@ -68,7 +68,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v1.0.11</span>
+        <span class="badge mobile-badge">v1.0.12</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -209,7 +209,7 @@
           <button id="mBtnToggleXray" class="sheet-action-btn" type="button">半透明: 关</button>
           <button id="mBtnToggleJoints" class="sheet-action-btn" type="button">节点: 显示</button>
           <button id="mBtnUndo" class="sheet-action-btn" type="button">撤销</button>
-          <button id="mBtnRedo" class="sheet-action-btn" type="button">重做</button>
+          <button id="mBtnRedo" class="sheet-action-btn" type="button" title="恢复 (Ctrl+Y)">恢复</button>
         </div>
         <div class="sheet-group-title">出图与订单</div>
         <div class="sheet-grid">
