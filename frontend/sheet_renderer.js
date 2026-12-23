@@ -101,9 +101,9 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
   const csFeats = sideFeatures.filter((sf) => sf.op_type === 'countersunk_through');
   const thruFeats = sideFeatures.filter((sf) => sf.op_type === 'through_hole');
 
-  const barX = x + 32;
-  const barW = Math.max(140, width - 134);
-  const barY = y + (compact ? 29 : 36);
+  const barX = x + 36;
+  const barW = Math.max(160, width - 72);
+  const barY = y + (compact ? 37 : 44);
   const barH = compact ? 18 : 22;
   const lengthMm = Math.max(1, Number(grp.length_mm || 1));
   const mapX = (offsetMm) => {
@@ -111,20 +111,47 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     return barX + ratio * barW;
   };
 
+  // Collect inline process tags to show on the title row (prevents directional confusion & overlap)
+  const titleTags = [];
+  if (hasStartTap && hasEndTap) {
+    titleTags.push({ text: '两头攻丝', color: '#1d4ed8', weight: '600' });
+  } else if (hasStartTap || hasEndTap) {
+    titleTags.push({ text: '单端攻丝', color: '#1d4ed8', weight: '600' });
+  }
+
+  let hasPairedWhistle = false;
+  const whistleByOffset = new Map();
+  if (whistleFeats.length > 0) {
+    for (const sf of whistleFeats) {
+      const key = Number(sf.offset_mm).toFixed(1);
+      whistleByOffset.set(key, (whistleByOffset.get(key) || 0) + 1);
+    }
+    for (const cnt of whistleByOffset.values()) {
+      if (cnt >= 2) hasPairedWhistle = true;
+    }
+    titleTags.push({ text: hasPairedWhistle ? '正反口哨' : '单面口哨', color: '#15803d', weight: '600' });
+  }
+
   let s = '';
-  // Vector circle badge strictly aligned with part title
+  // Vector circle badge strictly aligned with part title + inline process tags
   const badgeR = compact ? 9.5 : 11;
   const badgeCx = x + badgeR;
   const badgeCy = y + badgeR;
   s += `<circle cx="${badgeCx}" cy="${badgeCy}" r="${badgeR}" fill="#1e293b"/>`;
   s += `<text x="${badgeCx}" y="${badgeCy}" text-anchor="middle" dominant-baseline="central" font-size="${compact ? 11.5 : 13.5}" font-weight="700" fill="#ffffff">${esc(grp.group_index)}</text>`;
-  s += `<text x="${x + badgeR * 2 + 9}" y="${badgeCy}" dominant-baseline="central" font-size="${compact ? 13.5 : 15.5}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`;
+  const tagsSvg = titleTags.length
+    ? titleTags.map((tg, i) => (
+        i === 0
+          ? `<tspan dx="12" font-size="${compact ? 10.5 : 11.5}" font-weight="${tg.weight}" fill="${tg.color}">${esc(tg.text)}</tspan>`
+          : `<tspan dx="5" font-size="${compact ? 10.5 : 11.5}" font-weight="500" fill="#94a3b8">·</tspan><tspan dx="5" font-size="${compact ? 10.5 : 11.5}" font-weight="${tg.weight}" fill="${tg.color}">${esc(tg.text)}</tspan>`
+      )).join('')
+    : '';
+  s += `<text x="${x + badgeR * 2 + 9}" y="${badgeCy}" dominant-baseline="central" font-size="${compact ? 13.5 : 15.5}" font-weight="700" fill="#0f172a">${esc(titleText)}${tagsSvg}</text>`;
 
   // Profile bar rectangle
   s += `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="#f8fafc" stroke="#1e293b" stroke-width="1.6" rx="1"/>`;
 
   // End tap arrows
-  const rightLabels = [];
   if (hasStartTap) {
     const ax1 = barX - 24;
     const ax2 = barX - 5;
@@ -139,43 +166,20 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="2"/>`;
     s += `<polygon points="${ax2},${ay} ${ax2 + 6},${ay - 4} ${ax2 + 6},${ay + 4}" fill="#1d4ed8"/>`;
   }
-  if (hasStartTap && hasEndTap) {
-    rightLabels.push({ text: '两头攻丝', color: '#1d4ed8', weight: '500', size: '10.5' });
-  } else if (hasStartTap || hasEndTap) {
-    rightLabels.push({ text: '单端攻丝', color: '#1d4ed8', weight: '500', size: '10.5' });
-  }
 
   // Whistle holes (⊗ on top/bottom edges; 1 hole -> top edge, >=2 holes at same offset -> paired top & bottom)
   if (whistleFeats.length > 0) {
-    const byOffset = new Map();
-    for (const sf of whistleFeats) {
-      const key = Number(sf.offset_mm).toFixed(1);
-      byOffset.set(key, (byOffset.get(key) || 0) + 1);
-    }
-    let hasPairedWhistle = false;
-    const sortedOffsets = [...byOffset.keys()].map(Number).sort((a, b) => a - b);
+    const sortedOffsets = [...whistleByOffset.keys()].map(Number).sort((a, b) => a - b);
     for (const off of sortedOffsets) {
-      const cnt = byOffset.get(off.toFixed(1)) || 1;
+      const cnt = whistleByOffset.get(off.toFixed(1)) || 1;
       const cx = mapX(off);
       const yList = cnt >= 2 ? [barY - 9, barY + barH + 9] : [barY - 9];
-      if (cnt >= 2) hasPairedWhistle = true;
       for (const cy of yList) {
         s += `<circle cx="${cx}" cy="${cy}" r="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>`;
         s += `<line x1="${cx - 4}" y1="${cy - 4}" x2="${cx + 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
         s += `<line x1="${cx + 4}" y1="${cy - 4}" x2="${cx - 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
       }
     }
-    rightLabels.push({ text: hasPairedWhistle ? '正反口哨' : '单面口哨', color: '#15803d', weight: '600', size: '10.5' });
-  }
-
-  // Render right-side process labels stacked vertically around the bar centerline (never overlap)
-  if (rightLabels.length > 0) {
-    const midY = barY + barH / 2;
-    const lineH = 14;
-    rightLabels.forEach((lb, idx) => {
-      const y = midY + (idx - (rightLabels.length - 1) / 2) * lineH + 3.5;
-      s += `<text x="${barX + barW + 30}" y="${y}" font-size="${lb.size}" font-weight="${lb.weight}" fill="${lb.color}">${esc(lb.text)}</text>`;
-    });
   }
 
   // Main face countersunk holes (◎) + dimension leaders below bar
