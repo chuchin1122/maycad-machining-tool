@@ -74,6 +74,24 @@ function applyRotY(face, crossOffset, steps) {
   return [f, c];
 }
 
+function computeEndTapSignatureItems(list, flip, k) {
+  return list
+    .map((f) => {
+      let u = Number(f.slot_u_mm || 0);
+      let v = Number(f.slot_v_mm || 0);
+      if (flip) u = -u;
+      const steps = k % 4;
+      for (let i = 0; i < steps; i++) {
+        const nu = -v;
+        const nv = u;
+        u = nu;
+        v = nv;
+      }
+      return `${f.op_type}@${round2(u)},${round2(v)}`;
+    })
+    .sort();
+}
+
 export function computeCanonicalSignature(profileEntry) {
   const sectionW = Number(profileEntry.section_w);
   const sectionH = Number(profileEntry.section_h);
@@ -88,8 +106,8 @@ export function computeCanonicalSignature(profileEntry) {
   const candidates = [];
   for (const flip of [false, true]) {
     for (const k of rotSteps) {
-      const sFeats = (flip ? endEnd : endStart).map((f) => f.op_type).sort();
-      const eFeats = (flip ? endStart : endEnd).map((f) => f.op_type).sort();
+      const sFeats = computeEndTapSignatureItems(flip ? endEnd : endStart, flip, k);
+      const eFeats = computeEndTapSignatureItems(flip ? endStart : endEnd, flip, k);
 
       const transformed = sideFeatures.map((sf) => {
         let face = sf.face;
@@ -326,8 +344,36 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
         const srcEnd = joint.src_end;
         const srcLen = Number(srcP.length_mm);
 
+        // Compute exact slot offset relative to src centerline (u along axis_x / w, v along axis_z / h)
+        let slotU = 0.0;
+        let slotV = 0.0;
+        if (
+          Array.isArray(joint.contact_point_xyz) &&
+          Array.isArray(srcP.start_xyz) &&
+          Array.isArray(srcP.axis_x) &&
+          Array.isArray(srcP.axis_z)
+        ) {
+          const rx = joint.contact_point_xyz[0] - srcP.start_xyz[0];
+          const ry = joint.contact_point_xyz[1] - srcP.start_xyz[1];
+          const rz = joint.contact_point_xyz[2] - srcP.start_xyz[2];
+          slotU = rx * srcP.axis_x[0] + ry * srcP.axis_x[1] + rz * srcP.axis_x[2];
+          slotV = rx * srcP.axis_z[0] + ry * srcP.axis_z[1] + rz * srcP.axis_z[2];
+        }
+        const majorSlotCross = Number(srcP.section_h) >= Number(srcP.section_w) ? slotV : slotU;
+
         if (faceSelector === 'src_contact_end') {
-          entry.end_features[srcEnd].push({ op_type: opType, params, source: joint.joint_id });
+          entry.end_features[srcEnd].push({
+            op_type: opType,
+            params,
+            source: joint.joint_id,
+            slot_index: Number(joint.slot_index || 1),
+            slot_total: Number(joint.slot_total || 1),
+            slot_ix: Number(joint.slot_ix || 0),
+            slot_iy: Number(joint.slot_iy || 0),
+            slot_u_mm: round2(slotU),
+            slot_v_mm: round2(slotV),
+            cross_offset_mm: round2(majorSlotCross),
+          });
         } else if (faceSelector === 'src_pair_configurable') {
           const pairStr = String(ann.whistle_face_pair || 'B+D').toUpperCase();
           let faces = pairStr.split('+').map((s) => s.trim()).filter((f) => ['A', 'B', 'C', 'D'].includes(f));
@@ -343,15 +389,22 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
           const distFromEnd = Number(params.dist_from_end_mm ?? 33.0);
           const offsetMm = srcEnd === 'start' ? distFromEnd : srcLen - distFromEnd;
           for (const face of faces) {
-            entry.side_features.push(makeSideFeature({
+            // Preserve exact per-slot cross offset on that face (A/C cross = slotV, B/D cross = slotU)
+            const faceCross = (face === 'A' || face === 'C') ? slotV : slotU;
+            const sf = makeSideFeature({
               face,
               offsetMm,
               lengthMm: srcLen,
-              crossOffsetMm: 0.0,
+              crossOffsetMm: faceCross,
               opType,
               params,
               source: joint.joint_id,
-            }));
+            });
+            sf.slot_index = Number(joint.slot_index || 1);
+            sf.slot_total = Number(joint.slot_total || 1);
+            sf.slot_u_mm = round2(slotU);
+            sf.slot_v_mm = round2(slotV);
+            entry.side_features.push(sf);
           }
         }
       } else if (targetKind === 'dst') {

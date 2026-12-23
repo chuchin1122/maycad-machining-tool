@@ -132,22 +132,31 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
   const titleText = `${seriesPrefix}${lenText} = ${grp.display_expr}`;
 
   const ef = grp.end_features || {};
-  const hasStartTap = (ef.start || []).length > 0;
-  const hasEndTap = (ef.end || []).length > 0;
+  const startTaps = ef.start || [];
+  const endTaps = ef.end || [];
+  const hasStartTap = startTaps.length > 0;
+  const hasEndTap = endTaps.length > 0;
   const sideFeatures = grp.side_features || [];
 
   const whistleFeats = sideFeatures.filter((sf) => sf.op_type === 'whistle_hole');
   const csFeats = sideFeatures.filter((sf) => sf.op_type === 'countersunk_through');
   const thruFeats = sideFeatures.filter((sf) => sf.op_type === 'through_hole');
 
+  const secW = Number(grp.section_w || 0);
+  const secH = Number(grp.section_h || 0);
+  const baseMod = getBaseModule(secW, secH);
+  const majorDim = Math.max(secW, secH);
+  const profileSlotCount = (baseMod > 0 && majorDim > 0) ? Math.max(1, Math.round(majorDim / baseMod)) : 1;
+
   const barX = x + 36;
   const barW = Math.max(160, width - 72);
   const barY = y + (compact ? 37 : 44);
   const hasCs = csFeats.length > 0;
   const trackFeats = hasCs ? csFeats : thruFeats;
+  // Always show multi-slot tracks for multi-slot profiles even when only end_tap / whistle_hole exists
   const maxSlots = Math.min(
     4,
-    Math.max(1, ...trackFeats.map((sf) => getFeatureSlotInfo(grp, sf).slotCount))
+    Math.max(profileSlotCount, ...trackFeats.map((sf) => getFeatureSlotInfo(grp, sf).slotCount))
   );
   const baseBarH = compact ? 18 : 22;
   const barH = maxSlots >= 2 ? baseBarH + (maxSlots - 1) * 10 : baseBarH;
@@ -162,26 +171,62 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     const ratioY = Math.max(0.18, Math.min(0.82, 0.5 - Number(sf.cross_offset_mm || 0) / crossDim));
     return barY + ratioY * barH;
   };
+  const mapEndTapY = (tap) => {
+    if (maxSlots < 2 || majorDim <= 0) return barY + barH / 2;
+    const cross = tap.cross_offset_mm !== undefined
+      ? Number(tap.cross_offset_mm)
+      : (secH >= secW ? Number(tap.slot_v_mm || 0) : Number(tap.slot_u_mm || 0));
+    const ratioY = Math.max(0.18, Math.min(0.82, 0.5 - cross / majorDim));
+    return barY + ratioY * barH;
+  };
 
   // Collect inline process tags to show on the title row (prevents directional confusion & overlap)
   const titleTags = [];
+  const totalTaps = startTaps.length + endTaps.length;
   if (hasStartTap && hasEndTap) {
-    titleTags.push({ text: '两头攻丝', color: '#1d4ed8', weight: '600' });
+    if (totalTaps === 2) {
+      titleTags.push({ text: '两头攻丝', color: '#1d4ed8', weight: '600' });
+    } else {
+      titleTags.push({ text: `两头攻丝(左×${startTaps.length}/右×${endTaps.length})`, color: '#1d4ed8', weight: '600' });
+    }
   } else if (hasStartTap || hasEndTap) {
-    titleTags.push({ text: '单端攻丝', color: '#1d4ed8', weight: '600' });
+    titleTags.push({
+      text: totalTaps > 1 ? `单端攻丝(×${totalTaps})` : '单端攻丝',
+      color: '#1d4ed8',
+      weight: '600',
+    });
   }
 
-  let hasPairedWhistle = false;
-  const whistleByOffset = new Map();
+  // Group whistle holes by exact (offset, slot-cross) so multi-slot singles aren't misread as paired
+  const whistleGroups = new Map();
   if (whistleFeats.length > 0) {
     for (const sf of whistleFeats) {
-      const key = Number(sf.offset_mm).toFixed(1);
-      whistleByOffset.set(key, (whistleByOffset.get(key) || 0) + 1);
+      const slotCross = secH >= secW
+        ? Number(sf.slot_v_mm ?? sf.cross_offset_mm ?? 0)
+        : Number(sf.slot_u_mm ?? sf.cross_offset_mm ?? 0);
+      const key = `${Number(sf.offset_mm).toFixed(1)}|${slotCross.toFixed(1)}`;
+      if (!whistleGroups.has(key)) {
+        whistleGroups.set(key, { offset: Number(sf.offset_mm), slotCross, count: 0, faces: [] });
+      }
+      const wg = whistleGroups.get(key);
+      wg.count += 1;
+      wg.faces.push(sf.face);
     }
-    for (const cnt of whistleByOffset.values()) {
-      if (cnt >= 2) hasPairedWhistle = true;
+    let singleSlots = 0;
+    let pairedSlots = 0;
+    for (const wg of whistleGroups.values()) {
+      if (wg.count >= 2) pairedSlots += 1;
+      else singleSlots += 1;
     }
-    titleTags.push({ text: hasPairedWhistle ? '正反口哨' : '单面口哨', color: '#15803d', weight: '600' });
+    let whistleText = '';
+    if (pairedSlots > 0 && singleSlots === 0) {
+      whistleText = pairedSlots > 1 ? `正反口哨×${pairedSlots}` : '正反口哨';
+    } else if (singleSlots > 0 && pairedSlots === 0) {
+      whistleText = singleSlots > 1 ? `单面口哨×${singleSlots}` : '单面口哨';
+    } else {
+      whistleText = `口哨孔(共${whistleFeats.length}孔)`;
+    }
+    titleTags.push({ text: whistleText, color: '#15803d', weight: '600' });
   }
 
   let s = '';
@@ -209,33 +254,60 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     }
   }
 
-  // End tap arrows
-  if (hasStartTap) {
+  // End tap arrows stratified by exact slot Y coordinate (1 arrow per tapped slot)
+  for (const tap of startTaps) {
     const ax1 = barX - 24;
     const ax2 = barX - 5;
-    const ay = barY + barH / 2;
-    s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="2"/>`;
-    s += `<polygon points="${ax2},${ay} ${ax2 - 6},${ay - 4} ${ax2 - 6},${ay + 4}" fill="#1d4ed8"/>`;
+    const ay = mapEndTapY(tap);
+    s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="1.9"/>`;
+    s += `<polygon points="${ax2},${ay} ${ax2 - 6},${ay - 3.6} ${ax2 - 6},${ay + 3.6}" fill="#1d4ed8"/>`;
   }
-  if (hasEndTap) {
+  for (const tap of endTaps) {
     const ax1 = barX + barW + 24;
     const ax2 = barX + barW + 5;
-    const ay = barY + barH / 2;
-    s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="2"/>`;
-    s += `<polygon points="${ax2},${ay} ${ax2 + 6},${ay - 4} ${ax2 + 6},${ay + 4}" fill="#1d4ed8"/>`;
+    const ay = mapEndTapY(tap);
+    s += `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#1d4ed8" stroke-width="1.9"/>`;
+    s += `<polygon points="${ax2},${ay} ${ax2 + 6},${ay - 3.6} ${ax2 + 6},${ay + 3.6}" fill="#1d4ed8"/>`;
   }
 
-  // Whistle holes (⊗ on top/bottom edges; 1 hole -> top edge, >=2 holes at same offset -> paired top & bottom)
-  if (whistleFeats.length > 0) {
-    const sortedOffsets = [...whistleByOffset.keys()].map(Number).sort((a, b) => a - b);
-    for (const off of sortedOffsets) {
-      const cnt = whistleByOffset.get(off.toFixed(1)) || 1;
-      const cx = mapX(off);
-      const yList = cnt >= 2 ? [barY - 9, barY + barH + 9] : [barY - 9];
-      for (const cy of yList) {
-        s += `<circle cx="${cx}" cy="${cy}" r="6" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>`;
-        s += `<line x1="${cx - 4}" y1="${cy - 4}" x2="${cx + 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
-        s += `<line x1="${cx + 4}" y1="${cy - 4}" x2="${cx - 4}" y2="${cy + 4}" stroke="#15803d" stroke-width="1.3"/>`;
+  // Whistle holes (⊗): single-face upper/lower slots go to top/bottom edge; paired slots show both
+  if (whistleGroups.size > 0) {
+    const drawCrossCircle = (cx, cy) => {
+      s += `<circle cx="${cx}" cy="${cy}" r="5.8" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>`;
+      s += `<line x1="${cx - 3.8}" y1="${cy - 3.8}" x2="${cx + 3.8}" y2="${cy + 3.8}" stroke="#15803d" stroke-width="1.3"/>`;
+      s += `<line x1="${cx + 3.8}" y1="${cy - 3.8}" x2="${cx - 3.8}" y2="${cy + 3.8}" stroke="#15803d" stroke-width="1.3"/>`;
+    };
+    // Organize by longitudinal offset so multiple slots at the same end stagger cleanly without overlapping
+    const byOff = new Map();
+    for (const wg of whistleGroups.values()) {
+      const k = wg.offset.toFixed(1);
+      if (!byOff.has(k)) byOff.set(k, []);
+      byOff.get(k).push(wg);
+    }
+    for (const list of byOff.values()) {
+      list.sort((a, b) => b.slotCross - a.slotCross);
+      if (list.length === 1) {
+        const wg = list[0];
+        const cx = mapX(wg.offset);
+        if (wg.count >= 2) {
+          drawCrossCircle(cx, barY - 9);
+          drawCrossCircle(cx, barY + barH + 9);
+        } else {
+          drawCrossCircle(cx, wg.slotCross < -0.5 ? barY + barH + 9 : barY - 9);
+        }
+      } else {
+        // Multiple distinct slots at same end (e.g. 3060 upper & lower whistle holes)
+        list.forEach((wg, idx) => {
+          const baseCx = mapX(wg.offset);
+          const dir = wg.offset <= lengthMm / 2 ? 1 : -1;
+          const cx = wg.count >= 2 ? baseCx + dir * idx * 14 : baseCx;
+          if (wg.count >= 2) {
+            drawCrossCircle(cx, barY - 9);
+            drawCrossCircle(cx, barY + barH + 9);
+          } else {
+            drawCrossCircle(cx, wg.slotCross < -0.5 ? barY + barH + 9 : barY - 9);
+          }
+        });
       }
     }
   }
