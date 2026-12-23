@@ -1309,6 +1309,49 @@ function renderInspector() {
   const conflicts = compileResult?.conflicts || [];
 
   let listContentHtml = '';
+  const profilesList = currentPayload.model.profiles || [];
+  const finishColor = String(orderMeta?.profile_finish || '')
+    .replace(/^(?:\d{4}|PROF[\w.-]+)\s*/i, '')
+    .trim();
+  const matMap = new Map();
+  let grandTotalMeters = 0;
+  for (const p of profilesList) {
+    const ptype = String(p.profile_type || '未知型材');
+    const seriesMatch = ptype.match(/(4040|3030|2020)/);
+    const shortName = seriesMatch ? seriesMatch[1] : ptype;
+    if (!matMap.has(ptype)) {
+      matMap.set(ptype, { profile_type: ptype, shortName, count: 0, totalMm: 0 });
+    }
+    const g = matMap.get(ptype);
+    g.count += 1;
+    g.totalMm += Number(p.length_mm || 0);
+    grandTotalMeters += Number(p.length_mm || 0) / 1000.0;
+  }
+  const matGroups = Array.from(matMap.values()).sort((a, b) => b.count - a.count || a.shortName.localeCompare(b.shortName));
+  const isMultiProfileType = matGroups.length > 1;
+  const matRowsHtml = matGroups
+    .map((g) => {
+      const displayName = !isMultiProfileType && orderMeta?.profile_finish
+        ? orderMeta.profile_finish
+        : (finishColor ? `${g.shortName} ${finishColor}` : g.shortName);
+      const meters = (g.totalMm / 1000.0).toFixed(2);
+      return `<div class="mat-summary-row">
+        <span class="mat-summary-name" title="${displayName}">${displayName}</span>
+        <span class="mat-summary-val">${g.count} 根 · ${meters} m</span>
+      </div>`;
+    })
+    .join('');
+
+  const matSummaryHtml = matGroups.length
+    ? `<div class="mat-summary-card">
+        <div class="mat-summary-head">
+          <strong>材料汇总</strong>
+          <span>共 ${matGroups.length} 种 · 总计 ${grandTotalMeters.toFixed(2)} m</span>
+        </div>
+        <div class="mat-summary-list">${matRowsHtml}</div>
+      </div>`
+    : '';
+
   if (activeListTab === 'joints') {
     const filtered = currentPayload.joints.filter((j) => !onlyUnannotated || !annotations[j.joint_id]?.process);
     const itemsHtml = filtered.length
@@ -1338,15 +1381,17 @@ function renderInspector() {
       ${itemsHtml}
     `;
   } else {
-    const sortedProfiles = [...currentPayload.model.profiles].sort((a, b) => b.length_mm - a.length_mm || Number(a.id) - Number(b.id));
+    const sortedProfiles = [...profilesList].sort((a, b) => b.length_mm - a.length_mm || Number(a.id) - Number(b.id));
     listContentHtml = sortedProfiles
       .map((p) => {
         const pm = compileResult?.profile_machining?.[p.id];
         const sideCnt = pm?.side_features?.length || 0;
         const tapCnt = (pm?.end_features?.start?.length || 0) + (pm?.end_features?.end?.length || 0);
+        const seriesMatch = String(p.profile_type || '').match(/(4040|3030|2020)/);
+        const specTag = isMultiProfileType ? `${seriesMatch ? seriesMatch[1] : p.profile_type} · ` : '';
         return `<div class="list-item" data-pick-profile="${p.id}">
           <div class="list-item-main">
-            <span class="list-item-title">型材 #${p.id} · ${Math.round(p.length_mm)}mm</span>
+            <span class="list-item-title">型材 #${p.id} · ${specTag}${Math.round(p.length_mm)}mm</span>
           </div>
           <span class="list-item-meta">攻${tapCnt}/孔${sideCnt}</span>
         </div>`;
@@ -1367,6 +1412,7 @@ function renderInspector() {
       <div class="stat-card"><div class="stat-num">${st.annotated_joints}/${st.total_joints}</div><div class="stat-lbl">已标注节点</div></div>
       <div class="stat-card"><div class="stat-num" style="color:${st.conflict_count ? '#fca5a5' : '#86efac'}">${st.conflict_count}</div><div class="stat-lbl">冲突</div></div>
     </div>
+    ${matSummaryHtml}
     ${conflictsHtml}
     <div class="tab-bar">
       <button class="tab-btn ${activeListTab === 'joints' ? 'active' : ''}" data-tab="joints">节点清单 (${st.annotated_joints}/${st.total_joints})</button>

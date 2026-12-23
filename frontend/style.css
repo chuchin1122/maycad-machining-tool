@@ -335,6 +335,49 @@ select:hover, .btn:hover:not(:disabled) { background: #39414d; }
 .stat-num { font-size: 15px; font-weight: 700; color: #f1f5f9; }
 .stat-lbl { font-size: 10px; color: var(--muted); margin-top: 2px; }
 
+.mat-summary-card {
+  background: #1f242b;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  margin-bottom: 10px;
+}
+.mat-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  margin-bottom: 5px;
+  color: var(--muted);
+}
+.mat-summary-head strong { color: #e2e8f0; font-size: 11.5px; }
+.mat-summary-list {
+  max-height: 92px;
+  overflow-y: auto;
+}
+.mat-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2.5px 0;
+  font-size: 11.5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+}
+.mat-summary-name {
+  color: #e2e8f0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mat-summary-val {
+  color: #93c5fd;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .tab-bar {
   display: flex;
   gap: 4px;
