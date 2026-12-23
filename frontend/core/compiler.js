@@ -335,6 +335,11 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
           const isAC = fs.size === 2 && fs.has('A') && fs.has('C');
           const isBD = fs.size === 2 && fs.has('B') && fs.has('D');
           if (!isAC && !isBD) faces = ['A', 'C'];
+          const faceCount = Number(ann.whistle_face_count) === 1 ? 1 : 2;
+          if (faceCount === 1) {
+            const sideIdx = Number(ann.whistle_single_side) === 1 ? 1 : 0;
+            faces = [faces[sideIdx]];
+          }
           const distFromEnd = Number(params.dist_from_end_mm ?? 33.0);
           const offsetMm = srcEnd === 'start' ? distFromEnd : srcLen - distFromEnd;
           for (const face of faces) {
@@ -382,7 +387,10 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
     for (const hdef of procDef.hardware || []) {
       const hkey = String(hdef.key || '');
       const hname = String(hdef.name || hkey);
-      const qty = parseInt(hdef.qty, 10) || 1;
+      let qty = parseInt(hdef.qty, 10) || 1;
+      if (processKey === 'double_whistle_hole' && hkey === 'whistle_connector') {
+        qty = Number(ann.whistle_face_count) === 1 ? 1 : 2;
+      }
       const hspecCfg = srcRules[hkey] || dstRules[hkey] || {};
       const spec = String(hspecCfg.spec || '');
       const mapKey = `${hkey}|${hname}|${spec}`;

@@ -537,6 +537,22 @@ function buildSlotStripsGroup(w, len, h) {
     }
   }
 
+  // ±Y end faces: dark circular core holes at every (ix, iy) slot center
+  const holeR = Math.max(2.0, base * 0.15);
+  const holeGeom = new THREE.CircleGeometry(holeR, 16);
+  for (const sign of [1, -1]) {
+    for (let iy = 0; iy < countH; iy++) {
+      const zOff = ((iy + 0.5) / countH - 0.5) * h;
+      for (let ix = 0; ix < countW; ix++) {
+        const xOff = ((ix + 0.5) / countW - 0.5) * w;
+        const hMesh = new THREE.Mesh(holeGeom, stripMat);
+        hMesh.position.set(xOff, sign * (len / 2 + eps), zOff);
+        hMesh.rotation.x = sign > 0 ? -Math.PI / 2 : Math.PI / 2;
+        group.add(hMesh);
+      }
+    }
+  }
+
   return group;
 }
 
@@ -1031,7 +1047,12 @@ function rebuildJointAndAnnotationVisuals() {
       const srcP = getProfileById(j.src_profile_id);
       if (srcP) {
         const pairStr = ann.whistle_face_pair || rulesConfig?.processes?.double_whistle_hole?.default_face_pair || 'A+C';
-        const faces = pairStr.split('+');
+        let faces = pairStr.split('+').map((s) => s.trim()).filter(Boolean);
+        const faceCount = Number(ann.whistle_face_count) === 1 ? 1 : 2;
+        if (faceCount === 1 && faces.length === 2) {
+          const sideIdx = Number(ann.whistle_single_side) === 1 ? 1 : 0;
+          faces = [faces[sideIdx]];
+        }
         const distEnd = rulesConfig?.profiles?.[srcP.profile_type]?.double_whistle_hole?.whistle_hole?.dist_from_end_mm
           ?? rulesConfig?.profiles?.default?.double_whistle_hole?.whistle_hole?.dist_from_end_mm
           ?? 33.0;
@@ -1041,7 +1062,7 @@ function rebuildJointAndAnnotationVisuals() {
         const relSlot = new THREE.Vector3(...j.contact_point_xyz).sub(new THREE.Vector3(...srcP.start_xyz));
         const ringCenters = [];
         for (const f of faces) {
-          const fi = getFaceInfoOnProfile(srcP, f.trim());
+          const fi = getFaceInfoOnProfile(srcP, f);
           const crossAxis = fi.normal.clone().cross(fi.ay).normalize();
           const slotShift = relSlot.dot(crossAxis);
           const pos = fi.start
@@ -1357,8 +1378,29 @@ function renderInspector() {
 
     let whistleSwitchHtml = '';
     if (ids.some((id) => annotations[id]?.process === 'double_whistle_hole')) {
-      const curPair = ids.length === 1 ? (annotations[ids[0]]?.whistle_face_pair || 'A+C') : '切换';
-      whistleSwitchHtml = `<button id="btnRotateWhistle" class="btn btn-block"><span>旋转 90° 切换口哨孔面</span><span class="tag tag-ok">${curPair}</span></button>`;
+      const sampleAnn = annotations[ids.find((id) => annotations[id]?.process === 'double_whistle_hole')] || {};
+      const curPair = sampleAnn.whistle_face_pair === 'B+D' ? 'B+D' : 'A+C';
+      const curCount = Number(sampleAnn.whistle_face_count) === 1 ? 1 : 2;
+      const curSide = Number(sampleAnn.whistle_single_side) === 1 ? 1 : 0;
+      const pairFaces = curPair.split('+');
+      const singleSideBtn = curCount === 1
+        ? `<button id="btnFlipWhistleSingle" class="btn btn-block"><span>单面位置切换</span><span class="tag tag-ok">面 ${pairFaces[curSide]}</span></button>`
+        : '';
+      whistleSwitchHtml = `
+        <div class="kv-row" style="margin:6px 0 4px"><span class="muted">口哨孔面数</span>
+          <div style="display:flex;gap:6px">
+            <button class="btn btn-sm ${curCount === 1 ? 'btn-primary' : ''}" data-whistle-count="1">1 面</button>
+            <button class="btn btn-sm ${curCount === 2 ? 'btn-primary' : ''}" data-whistle-count="2">2 面</button>
+          </div>
+        </div>
+        <div class="kv-row" style="margin:4px 0 6px"><span class="muted">开孔方向</span>
+          <div style="display:flex;gap:6px">
+            <button class="btn btn-sm ${curPair === 'A+C' ? 'btn-primary' : ''}" data-whistle-pair="A+C">宽面(前后)</button>
+            <button class="btn btn-sm ${curPair === 'B+D' ? 'btn-primary' : ''}" data-whistle-pair="B+D">窄面(顶底)</button>
+          </div>
+        </div>
+        ${singleSideBtn}
+      `;
     }
 
     let detailHtml = '';
@@ -1405,13 +1447,37 @@ function renderInspector() {
     inspectorBodyEl.querySelectorAll('[data-proc]').forEach((btn) => {
       btn.addEventListener('click', () => applyProcessToJoints(ids, btn.dataset.proc));
     });
-    const rotBtn = document.getElementById('btnRotateWhistle');
-    if (rotBtn) {
-      rotBtn.addEventListener('click', () => {
+    inspectorBodyEl.querySelectorAll('[data-whistle-count]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cnt = Number(btn.dataset.whistleCount) === 1 ? 1 : 2;
         pushHistory();
         for (const jid of ids) {
           if (annotations[jid]?.process === 'double_whistle_hole') {
-            annotations[jid].whistle_face_pair = annotations[jid].whistle_face_pair === 'B+D' ? 'A+C' : 'B+D';
+            annotations[jid].whistle_face_count = cnt;
+          }
+        }
+        refreshCompiled();
+      });
+    });
+    inspectorBodyEl.querySelectorAll('[data-whistle-pair]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pair = btn.dataset.whistlePair === 'B+D' ? 'B+D' : 'A+C';
+        pushHistory();
+        for (const jid of ids) {
+          if (annotations[jid]?.process === 'double_whistle_hole') {
+            annotations[jid].whistle_face_pair = pair;
+          }
+        }
+        refreshCompiled();
+      });
+    });
+    const flipSingleBtn = document.getElementById('btnFlipWhistleSingle');
+    if (flipSingleBtn) {
+      flipSingleBtn.addEventListener('click', () => {
+        pushHistory();
+        for (const jid of ids) {
+          if (annotations[jid]?.process === 'double_whistle_hole') {
+            annotations[jid].whistle_single_side = Number(annotations[jid].whistle_single_side) === 1 ? 0 : 1;
           }
         }
         refreshCompiled();
