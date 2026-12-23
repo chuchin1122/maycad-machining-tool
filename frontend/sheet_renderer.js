@@ -36,6 +36,51 @@ function fmtHoleDist(sf, lengthMm) {
   return Number.isInteger(distRight) ? `-${distRight}mm` : `-${distRight}mm`;
 }
 
+function extractFinishColor(finish) {
+  const s = String(finish || '').trim();
+  if (!s) return '';
+  const stripped = s.replace(/^(?:\d{4}|PROF[\w.-]+)\s*/i, '').trim();
+  return stripped || '';
+}
+
+function buildCutGroupsBySpec(cutSummary, finish) {
+  const colorSuffix = extractFinishColor(finish);
+  const map = new Map();
+  for (const row of cutSummary || []) {
+    const ptype = String(row.profile_type || '未知型材');
+    if (!map.has(ptype)) {
+      map.set(ptype, {
+        profile_type: ptype,
+        series: shortSeries(ptype),
+        rows: [],
+        totalQty: 0,
+        totalMm: 0,
+      });
+    }
+    const grp = map.get(ptype);
+    grp.rows.push(row);
+    const qty = Number(row.total_qty ?? row.per_set_qty ?? 0);
+    grp.totalQty += qty;
+    grp.totalMm += Number(row.length_mm || 0) * qty;
+  }
+
+  const groups = Array.from(map.values());
+  const isMulti = groups.length > 1;
+  for (const grp of groups) {
+    grp.rows.sort((a, b) => Number(a.length_mm) - Number(b.length_mm));
+    grp.totalMeters = grp.totalMm / 1000.0;
+    if (!isMulti && finish) {
+      grp.title = finish;
+    } else if (colorSuffix) {
+      grp.title = `${grp.series} ${colorSuffix}`;
+    } else {
+      grp.title = grp.series;
+    }
+  }
+  groups.sort((a, b) => a.series.localeCompare(b.series));
+  return groups;
+}
+
 function shortSeries(profileType) {
   const s = String(profileType || '');
   const m = s.match(/(4040|3030|2020)/);
@@ -226,25 +271,59 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   svg += `<line x1="32" y1="88" x2="${PAGE_W - 32}" y2="88" stroke="#1e293b" stroke-width="1.8"/>`;
   svg += `<line x1="${splitX}" y1="88" x2="${splitX}" y2="${PAGE_H - 52}" stroke="#cbd5e1" stroke-width="1.2"/>`;
 
-  // Left Column: Cut List
+  // Left Column: Cut List (strictly grouped by profile_type, clean left-aligned headers)
+  const cutGroups = buildCutGroupsBySpec(cutSummary, finish);
   let ly = 116;
   svg += `<text x="34" y="${ly}" font-size="14" font-weight="700" fill="#0f172a">一、型材下料（单位：${unit}）</text>`;
   ly += 10;
   svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#94a3b8" stroke-width="1"/>`;
-  ly += 10;
-  svg += `<rect x="34" y="${ly}" width="${splitX - 52}" height="34" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>`;
-  svg += `<text x="${(34 + splitX - 18) / 2}" y="${ly + 24}" text-anchor="middle" font-size="19" font-weight="800" fill="#92400e">${esc(finish)}</text>`;
-  ly += 56;
+  ly += 18;
 
-  if (cutSummary.length === 0) {
+  if (cutGroups.length === 0) {
     svg += `<text x="36" y="${ly}" font-size="12" fill="#64748b">无型材数据</text>`;
-    ly += 22;
+    ly += 20;
   } else {
-    for (const row of cutSummary) {
-      const seriesPrefix = isMixedTypes ? `[${shortSeries(row.profile_type)}] ` : '';
-      svg += `<text x="38" y="${ly}" font-size="${isMixedTypes ? 14 : 15}" font-weight="700" fill="#0f172a">${esc(seriesPrefix)}${esc(fmtLength(row.length_mm, unit))} = ${esc(row.display_expr)}</text>`;
-      ly += 25;
+    const compactCut = cutSummary.length >= 10 || cutGroups.length >= 3;
+    const rowStep = compactCut ? 18 : 21;
+    const rowFontSize = compactCut ? 12.5 : 13.5;
+
+    cutGroups.forEach((cg, cgIdx) => {
+      if (cgIdx > 0) ly += compactCut ? 8 : 12;
+      // Clean left-aligned subtitle with subtle 2px left accent bar + right-aligned subtotal
+      svg += `<rect x="34" y="${ly - 11}" width="2.5" height="14" fill="#334155"/>`;
+      svg += `<text x="41" y="${ly}" font-size="${rowFontSize + 1.5}" font-weight="700" fill="#0f172a">${esc(cg.title)}</text>`;
+      svg += `<text x="${splitX - 18}" y="${ly}" text-anchor="end" font-size="10.5" fill="#475569">共 ${cg.totalQty} 根 · ${cg.totalMeters.toFixed(2)} m</text>`;
+      ly += 5;
+      svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#e2e8f0" stroke-width="0.9"/>`;
+      ly += rowStep - 2;
+
+      for (const row of cg.rows) {
+        // No redundant [4040] / [PROF40-4080L] prefix inside each group!
+        svg += `<text x="41" y="${ly}" font-size="${rowFontSize}" font-weight="600" fill="#0f172a">${esc(fmtLength(row.length_mm, unit))} = ${esc(row.display_expr)}</text>`;
+        ly += rowStep;
+      }
+    });
+
+    // Material meter summary block (per spec + grand total)
+    ly += 6;
+    const sumBoxTop = ly;
+    const sumLineH = 16;
+    const sumBoxH = 10 + (cutGroups.length + 1) * sumLineH + 4;
+    svg += `<rect x="34" y="${sumBoxTop}" width="${splitX - 52}" height="${sumBoxH}" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>`;
+    let sy = sumBoxTop + 15;
+    let grandQty = 0;
+    let grandMeters = 0;
+    for (const cg of cutGroups) {
+      grandQty += cg.totalQty;
+      grandMeters += cg.totalMeters;
+      svg += `<text x="41" y="${sy}" font-size="10.8" fill="#334155">${esc(cg.title)}</text>`;
+      svg += `<text x="${splitX - 24}" y="${sy}" text-anchor="end" font-size="10.8" font-weight="600" fill="#0f172a">${cg.totalQty} 根 / ${cg.totalMeters.toFixed(2)} m</text>`;
+      sy += sumLineH;
     }
+    svg += `<line x1="41" y1="${sy - 11}" x2="${splitX - 24}" y2="${sy - 11}" stroke="#cbd5e1" stroke-width="0.8"/>`;
+    svg += `<text x="41" y="${sy}" font-size="11.2" font-weight="700" fill="#0f172a">合计${sets > 1 ? `（${sets}套）` : ''}</text>`;
+    svg += `<text x="${splitX - 24}" y="${sy}" text-anchor="end" font-size="11.2" font-weight="800" fill="#1d4ed8">${grandQty} 根 / ${grandMeters.toFixed(2)} m</text>`;
+    ly = sumBoxTop + sumBoxH + 4;
   }
 
   // Left Column: Hardware BOM
