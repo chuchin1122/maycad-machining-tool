@@ -205,10 +205,12 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
         ? Number(sf.slot_v_mm ?? sf.cross_offset_mm ?? 0)
         : Number(sf.slot_u_mm ?? sf.cross_offset_mm ?? 0);
       const key = `${Number(sf.offset_mm).toFixed(1)}|${slotCross.toFixed(1)}`;
+      const { slotCount: slotCountOnFace } = getFeatureSlotInfo(grp, sf);
       if (!whistleGroups.has(key)) {
-        whistleGroups.set(key, { offset: Number(sf.offset_mm), slotCross, count: 0, faces: [] });
+        whistleGroups.set(key, { offset: Number(sf.offset_mm), slotCross, slotCountOnFace, count: 0, faces: [] });
       }
       const wg = whistleGroups.get(key);
+      wg.slotCountOnFace = Math.max(wg.slotCountOnFace, slotCountOnFace);
       wg.count += 1;
       wg.faces.push(sf.face);
     }
@@ -270,44 +272,36 @@ function renderPartDiagramSvg(grp, x, y, width, unit, compact = false, showSerie
     s += `<polygon points="${ax2},${ay} ${ax2 + 6},${ay - 3.6} ${ax2 + 6},${ay + 3.6}" fill="#1d4ed8"/>`;
   }
 
-  // Whistle holes (⊗): single-face upper/lower slots go to top/bottom edge; paired slots show both
+  // Whistle holes (⊗):
+  // - Case A (multi-slot wide face, slotCountOnFace >= 2): draw inside bar on dashed slot track line
+  //   (double ring when front+back paired, zero horizontal side-by-side clutter).
+  // - Case B (narrow / square face, slotCountOnFace === 1): draw outside top/bottom edges.
   if (whistleGroups.size > 0) {
-    const drawCrossCircle = (cx, cy) => {
-      s += `<circle cx="${cx}" cy="${cy}" r="5.8" fill="#ffffff" stroke="#15803d" stroke-width="1.5"/>`;
-      s += `<line x1="${cx - 3.8}" y1="${cy - 3.8}" x2="${cx + 3.8}" y2="${cy + 3.8}" stroke="#15803d" stroke-width="1.3"/>`;
-      s += `<line x1="${cx + 3.8}" y1="${cy - 3.8}" x2="${cx - 3.8}" y2="${cy + 3.8}" stroke="#15803d" stroke-width="1.3"/>`;
+    const drawCrossCircle = (cx, cy, isPairedDouble = false, r = 5.4) => {
+      if (isPairedDouble) {
+        s += `<circle cx="${cx}" cy="${cy}" r="${(r + 2.2).toFixed(1)}" fill="none" stroke="#15803d" stroke-width="1.0" opacity="0.8"/>`;
+      }
+      s += `<circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" fill="#ffffff" stroke="#15803d" stroke-width="${isPairedDouble ? '1.7' : '1.5'}"/>`;
+      const cr = r * 0.66;
+      s += `<line x1="${(cx - cr).toFixed(1)}" y1="${(cy - cr).toFixed(1)}" x2="${(cx + cr).toFixed(1)}" y2="${(cy + cr).toFixed(1)}" stroke="#15803d" stroke-width="1.3"/>`;
+      s += `<line x1="${(cx + cr).toFixed(1)}" y1="${(cy - cr).toFixed(1)}" x2="${(cx - cr).toFixed(1)}" y2="${(cy + cr).toFixed(1)}" stroke="#15803d" stroke-width="1.3"/>`;
     };
-    // Organize by longitudinal offset so multiple slots at the same end stagger cleanly without overlapping
-    const byOff = new Map();
+
     for (const wg of whistleGroups.values()) {
-      const k = wg.offset.toFixed(1);
-      if (!byOff.has(k)) byOff.set(k, []);
-      byOff.get(k).push(wg);
-    }
-    for (const list of byOff.values()) {
-      list.sort((a, b) => b.slotCross - a.slotCross);
-      if (list.length === 1) {
-        const wg = list[0];
-        const cx = mapX(wg.offset);
-        if (wg.count >= 2) {
-          drawCrossCircle(cx, barY - 9);
-          drawCrossCircle(cx, barY + barH + 9);
-        } else {
-          drawCrossCircle(cx, wg.slotCross < -0.5 ? barY + barH + 9 : barY - 9);
-        }
+      const cx = mapX(wg.offset);
+      if (wg.slotCountOnFace >= 2 && majorDim > 0) {
+        // Case A: wide multi-slot face -> inside bar on exact slot track Y coordinate
+        const ratioY = Math.max(0.18, Math.min(0.82, 0.5 - wg.slotCross / majorDim));
+        const cy = barY + ratioY * barH;
+        drawCrossCircle(cx, cy, wg.count >= 2, 4.8);
       } else {
-        // Multiple distinct slots at same end (e.g. 3060 upper & lower whistle holes)
-        list.forEach((wg, idx) => {
-          const baseCx = mapX(wg.offset);
-          const dir = wg.offset <= lengthMm / 2 ? 1 : -1;
-          const cx = wg.count >= 2 ? baseCx + dir * idx * 14 : baseCx;
-          if (wg.count >= 2) {
-            drawCrossCircle(cx, barY - 9);
-            drawCrossCircle(cx, barY + barH + 9);
-          } else {
-            drawCrossCircle(cx, wg.slotCross < -0.5 ? barY + barH + 9 : barY - 9);
-          }
-        });
+        // Case B: narrow / square face -> outside top/bottom edges
+        if (wg.count >= 2) {
+          drawCrossCircle(cx, barY - 9, false, 5.8);
+          drawCrossCircle(cx, barY + barH + 9, false, 5.8);
+        } else {
+          drawCrossCircle(cx, wg.slotCross < -0.5 ? barY + barH + 9 : barY - 9, false, 5.8);
+        }
       }
     }
   }
