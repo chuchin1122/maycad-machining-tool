@@ -6,6 +6,7 @@ import { RULES_CONFIG, BOM_EXTRAS_DEFAULT } from './core/rules.js';
 import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
 import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec } from './core/compiler.js';
+import { buildAssemblyPlan } from './core/assembly_engine.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
 
 // DOM elements
@@ -49,6 +50,15 @@ const btnExportExcel = document.getElementById('btnExportExcel');
 const btnPrintSheet = document.getElementById('btnPrintSheet');
 const printMountEl = document.getElementById('printMount');
 const btnAssemblyMode = document.getElementById('btnAssemblyMode');
+const btnPreviewMode = document.getElementById('btnPreviewMode');
+const previewBarEl = document.getElementById('previewBar');
+const btnStepPrev = document.getElementById('btnStepPrev');
+const btnStepPlay = document.getElementById('btnStepPlay');
+const btnStepNext = document.getElementById('btnStepNext');
+const previewStepLabelEl = document.getElementById('previewStepLabel');
+const previewStepSliderEl = document.getElementById('previewStepSlider');
+const chkUpcomingWireframeEl = document.getElementById('chkUpcomingWireframe');
+const btnExitPreviewMode = document.getElementById('btnExitPreviewMode');
 const assemblyBarEl = document.getElementById('assemblyBar');
 const assemblyLabelCanvas = document.getElementById('assemblyLabelCanvas');
 const btnPreviewAssembly = document.getElementById('btnPreviewAssembly');
@@ -90,9 +100,11 @@ const mBtnUndo = document.getElementById('mBtnUndo');
 const mBtnRedo = document.getElementById('mBtnRedo');
 const mBtnSheetModal = document.getElementById('mBtnSheetModal');
 const mBtnAssemblyMode = document.getElementById('mBtnAssemblyMode');
+const mBtnPreviewMode = document.getElementById('mBtnPreviewMode');
 const mBtnBomModal = document.getElementById('mBtnBomModal');
 const mQuickSheet = document.getElementById('mQuickSheet');
 const mQuickAssembly = document.getElementById('mQuickAssembly');
+const mQuickPreview = document.getElementById('mQuickPreview');
 const mQuickBom = document.getElementById('mQuickBom');
 
 // Three.js scene (Y-up, mm)
@@ -184,6 +196,12 @@ let orderMeta = defaultOrderMeta();
 let derivedOverrides = {}; // { key: { name?, spec?, spare_qty? } }
 let spareOverrides = {};
 let customItems = []; // [{ id, name, spec, unit, per_set_qty, multiply_by_sets, spare_qty }]
+let assemblyOverrides = { profile_step_map: {}, step_titles: {} };
+let assemblyPlan = null;
+let previewMode = false;
+let previewStepIdx = 0;
+let previewShowUpcomingWireframe = false;
+let previewPlayTimer = null;
 let sheetUnit = 'cm';
 let lastSheetPages = [];
 let lastFrameSnapshotUrl = '';
@@ -349,7 +367,7 @@ function getProcessLabel(processKey) {
 }
 
 function snapshotState() {
-  return JSON.stringify({ annotations, manualHoles, orderMeta, derivedOverrides, spareOverrides, customItems });
+  return JSON.stringify({ annotations, manualHoles, orderMeta, derivedOverrides, spareOverrides, customItems, assemblyOverrides });
 }
 
 function pushHistory() {
@@ -367,6 +385,7 @@ function restoreSnapshot(snapStr) {
   derivedOverrides = s.derivedOverrides || {};
   spareOverrides = s.spareOverrides || {};
   customItems = s.customItems || [];
+  assemblyOverrides = s.assemblyOverrides || { profile_step_map: {}, step_titles: {} };
   updateUndoButtons();
   refreshCompiled();
 }
@@ -1012,7 +1031,12 @@ function rebuildJointAndAnnotationVisuals() {
     return { visDotGeom: dotGeomCache.get(key), ringGeom: ringGeomCache.get(key) };
   };
 
+  const activeStepJointSet = (previewMode && assemblyPlan?.steps?.[previewStepIdx])
+    ? new Set(assemblyPlan.steps[previewStepIdx].joint_ids)
+    : null;
+
   for (const j of currentPayload.joints) {
+    if (activeStepJointSet && !activeStepJointSet.has(j.joint_id)) continue;
     const { visDotGeom, ringGeom } = getScaledPinGeoms(j.slot_base_mm);
     const ann = annotations[j.joint_id];
     const isSel = selectedJointIds.has(j.joint_id);
@@ -1246,6 +1270,102 @@ function updateStartMarker() {
 }
 
 function updateProfileMaterials() {
+  if (previewMode && assemblyPlan?.steps?.length) {
+    const steps = assemblyPlan.steps;
+    const curStep = steps[Math.min(previewStepIdx, steps.length - 1)];
+    const curSet = new Set(curStep.profile_ids);
+    const doneSet = new Set();
+    for (let i = 0; i < previewStepIdx; i++) {
+      for (const pid of steps[i].profile_ids) doneSet.add(pid);
+    }
+
+    for (const m of profileMeshes) {
+      const pid = m.userData.id;
+      const isCur = curSet.has(pid);
+      const isDone = doneSet.has(pid);
+      if (isCur) {
+        m.visible = true;
+        m.material.visible = true;
+        m.material.color.setHex(0x2563eb);
+        m.material.transparent = false;
+        m.material.opacity = 1.0;
+        m.material.depthWrite = true;
+        m.material.needsUpdate = true;
+        m.children.forEach((child, idx) => {
+          if (child.userData?.isSlotStrips) {
+            child.visible = true;
+            child.children.forEach((strip) => {
+              if (strip.material) {
+                strip.material.transparent = true;
+                strip.material.opacity = 0.85;
+                strip.material.depthWrite = true;
+              }
+            });
+          } else if (child.material) {
+            child.visible = true;
+            child.material.color.setHex(0x93c5fd);
+            child.material.transparent = false;
+            child.material.opacity = 1.0;
+          }
+        });
+      } else if (isDone) {
+        // Solid muted aluminum (NOT transparent, prevents muddy overlap!)
+        m.visible = true;
+        m.material.visible = true;
+        m.material.color.setHex(0xc4cbd4);
+        m.material.transparent = false;
+        m.material.opacity = 1.0;
+        m.material.depthWrite = true;
+        m.material.needsUpdate = true;
+        m.children.forEach((child) => {
+          if (child.userData?.isSlotStrips) {
+            child.visible = true;
+            child.children.forEach((strip) => {
+              if (strip.material) {
+                strip.material.transparent = true;
+                strip.material.opacity = 0.72;
+                strip.material.depthWrite = true;
+              }
+            });
+          } else if (child.material) {
+            child.visible = true;
+            child.material.color.setHex(COLORS.edgeDefault);
+            child.material.transparent = true;
+            child.material.opacity = 0.85;
+          }
+        });
+      } else if (previewShowUpcomingWireframe) {
+        m.visible = true;
+        m.material.visible = false;
+        m.children.forEach((child) => {
+          if (child.userData?.isSlotStrips) {
+            child.visible = false;
+          } else if (child.material) {
+            child.visible = true;
+            child.material.color.setHex(0x94a3b8);
+            child.material.transparent = true;
+            child.material.opacity = 0.28;
+          }
+        });
+      } else {
+        m.visible = false;
+      }
+    }
+    updateStartMarker();
+    return;
+  }
+
+  for (const m of profileMeshes) {
+    m.visible = true;
+    m.material.visible = true;
+    m.children.forEach((child, idx) => {
+      child.visible = true;
+      if (!child.userData?.isSlotStrips && child.material && idx === 0) {
+        child.material.color.setHex(COLORS.edgeDefault);
+      }
+    });
+  }
+
   const hoveredJoint = hoveredJointId && currentPayload
     ? currentPayload.joints.find((j) => j.joint_id === hoveredJointId)
     : null;
@@ -1327,6 +1447,11 @@ function refreshCompiled() {
     statusTextEl.textContent = `${currentPayload.summary.source_file} | 已标 ${st.annotated_joints}/${st.total_joints} | ${orderMeta.sets}套 | 冲突 ${st.conflict_count}`;
   } catch (err) {
     showStatusError(`编译失败: ${err.message}`);
+  }
+  if (previewMode) {
+    recomputeAssemblyPlan(true);
+    updateProfileMaterials();
+    rebuildJointAndAnnotationVisuals();
   }
   renderInspector();
   if (!bomModalEl.classList.contains('hidden')) renderBomModal();
@@ -1455,6 +1580,12 @@ function renderInspector() {
     inspectorTitleEl.textContent = '模型摘要';
     btnClearSelection.classList.add('hidden');
     inspectorBodyEl.innerHTML = '<p class="muted">请选择样本或上传 .scene 文件。</p>';
+    return;
+  }
+
+  // Assembly step preview mode panel
+  if (previewMode && assemblyPlan) {
+    renderPreviewInspector();
     return;
   }
 
@@ -2479,6 +2610,7 @@ btnExportProject.addEventListener('click', () => {
     order_meta: orderMeta,
     annotations,
     manual_holes: manualHoles,
+    assembly_overrides: assemblyOverrides,
     bom_extras: {
       spare_overrides: spareOverrides,
       derived_overrides: derivedOverrides,
@@ -2521,6 +2653,9 @@ function applyLoadedModel(payload, filename = '') {
   orderMeta = { ...defaultOrderMeta(), profile_finish: inferDefaultFinish(payload.model) };
   derivedOverrides = {};
   spareOverrides = {};
+  assemblyOverrides = { profile_step_map: {}, step_titles: {} };
+  assemblyPlan = null;
+  if (previewMode) exitPreviewMode();
   customItems = buildSeriesDefaultExtras(inferPrimarySeries(payload.model), orderMeta.profile_finish);
   lastFrameSnapshotUrl = '';
   lastSheetPages = [];
@@ -2592,6 +2727,9 @@ async function importProjectFromFile(file) {
     orderMeta = { ...defaultOrderMeta(), ...(project.order_meta || {}) };
     annotations = project.annotations || {};
     manualHoles = project.manual_holes || [];
+    assemblyOverrides = project.assembly_overrides && typeof project.assembly_overrides === 'object'
+      ? project.assembly_overrides
+      : { profile_step_map: {}, step_titles: {} };
     derivedOverrides = project.bom_extras?.derived_overrides || {};
     spareOverrides = project.bom_extras?.spare_overrides || {};
     const importedList = project.bom_extras?.custom_items?.length
@@ -3526,7 +3664,276 @@ if (mBtnBomModal) mBtnBomModal.addEventListener('click', () => { closeSheet(mobi
 
 if (mQuickSheet) mQuickSheet.addEventListener('click', () => { closeSheet(mobileExportSheetEl); btnSheetModal.click(); });
 if (mQuickAssembly) mQuickAssembly.addEventListener('click', () => { closeSheet(mobileExportSheetEl); btnAssemblyMode.click(); });
+if (mQuickPreview) mQuickPreview.addEventListener('click', () => { closeSheet(mobileExportSheetEl); togglePreviewMode(); });
 if (mQuickBom) mQuickBom.addEventListener('click', () => { closeSheet(mobileExportSheetEl); btnBomModal.click(); });
+
+// ============================================================================
+// v2.0 Phase 1: Assembly Logic Engine & 3D Step Preview Mode
+// ============================================================================
+let previewSavedState = null;
+
+function stopPreviewPlayback() {
+  if (previewPlayTimer) {
+    clearInterval(previewPlayTimer);
+    previewPlayTimer = null;
+  }
+  if (btnStepPlay) btnStepPlay.textContent = '播放';
+}
+
+function recomputeAssemblyPlan(keepIndex = false) {
+  if (!currentPayload) {
+    assemblyPlan = null;
+    return;
+  }
+  assemblyPlan = buildAssemblyPlan(
+    currentPayload.model,
+    currentPayload.joints,
+    annotations,
+    compileResult,
+    assemblyOverrides
+  );
+  const total = assemblyPlan.steps.length;
+  if (!keepIndex || previewStepIdx >= total) {
+    previewStepIdx = Math.max(0, Math.min(previewStepIdx, total - 1));
+  }
+  syncPreviewBar();
+}
+
+function syncPreviewBar() {
+  if (!previewBarEl || !assemblyPlan) return;
+  const total = assemblyPlan.steps.length;
+  const step = assemblyPlan.steps[previewStepIdx];
+  if (previewStepSliderEl) {
+    previewStepSliderEl.max = String(Math.max(0, total - 1));
+    previewStepSliderEl.value = String(previewStepIdx);
+  }
+  if (previewStepLabelEl) {
+    previewStepLabelEl.textContent = step
+      ? `第 ${previewStepIdx + 1}/${total} 步 · ${step.title}`
+      : '无步骤';
+  }
+  if (btnStepPrev) btnStepPrev.disabled = previewStepIdx <= 0;
+  if (btnStepNext) btnStepNext.disabled = previewStepIdx >= total - 1;
+}
+
+function gotoPreviewStep(idx) {
+  if (!assemblyPlan || !assemblyPlan.steps.length) return;
+  previewStepIdx = Math.max(0, Math.min(assemblyPlan.steps.length - 1, idx));
+  syncPreviewBar();
+  updateProfileMaterials();
+  rebuildJointAndAnnotationVisuals();
+  renderPreviewInspector();
+}
+
+function enterPreviewMode() {
+  if (!currentPayload || previewMode) return;
+  if (assemblyMode) exitAssemblyMode();
+  previewMode = true;
+  previewSavedState = {
+    jointsVis: jointsGroup.visible,
+    annVis: annotationsGroup.visible,
+    markerVis: markerGroup.visible,
+    xray: xrayEnabled,
+  };
+  xrayEnabled = false;
+  jointsGroup.visible = false;
+  annotationsGroup.visible = true;
+  markerGroup.visible = false;
+  selectedProfileId = null;
+  selectedJointIds.clear();
+  recomputeAssemblyPlan(false);
+  previewStepIdx = 0;
+  syncPreviewBar();
+  if (previewBarEl) previewBarEl.classList.remove('hidden');
+  if (btnPreviewMode) btnPreviewMode.classList.add('active');
+  if (btnMobileBrushFab) btnMobileBrushFab.classList.add('hidden');
+  updateProfileMaterials();
+  rebuildJointAndAnnotationVisuals();
+  renderInspector();
+}
+
+function exitPreviewMode() {
+  if (!previewMode) return;
+  stopPreviewPlayback();
+  previewMode = false;
+  if (previewBarEl) previewBarEl.classList.add('hidden');
+  if (btnPreviewMode) btnPreviewMode.classList.remove('active');
+  if (btnMobileBrushFab) btnMobileBrushFab.classList.remove('hidden');
+  if (previewSavedState) {
+    jointsGroup.visible = previewSavedState.jointsVis;
+    annotationsGroup.visible = previewSavedState.annVis;
+    markerGroup.visible = previewSavedState.markerVis;
+    xrayEnabled = previewSavedState.xray;
+    previewSavedState = null;
+  }
+  updateToggleButtons();
+  updateProfileMaterials();
+  rebuildJointAndAnnotationVisuals();
+  renderInspector();
+}
+
+function togglePreviewMode() {
+  if (previewMode) exitPreviewMode();
+  else enterPreviewMode();
+}
+
+function renderPreviewInspector() {
+  if (!assemblyPlan) return;
+  inspectorTitleEl.textContent = `组装预演 (${assemblyPlan.steps.length} 步)`;
+  btnClearSelection.classList.add('hidden');
+
+  const warningsHtml = assemblyPlan.warnings.length
+    ? `<div class="kv-section"><div class="kv-title">装配预警 (${assemblyPlan.warnings.length})</div>${assemblyPlan.warnings
+        .map((w) => `<div class="conflict-item error">${w}</div>`)
+        .join('')}</div>`
+    : '';
+
+  const totalSteps = assemblyPlan.steps.length;
+  const cardsHtml = assemblyPlan.steps
+    .map((st, idx) => {
+      const isCur = idx === previewStepIdx;
+      const isDone = idx < previewStepIdx;
+      const hwChips = (st.hardware || [])
+        .map((h) => `<span class="step-hw-chip">${h.name} ×${h.qty}</span>`)
+        .join('');
+      const notesHtml = (st.constraint_notes || []).length
+        ? `<div class="step-note">⚠ ${st.constraint_notes.slice(0, 2).join('；')}</div>`
+        : '';
+      const profListHtml = isCur
+        ? `<div class="step-profile-list">${st.profile_ids
+            .map((pid) => {
+              const p = getProfileById(pid);
+              const lenStr = p ? `${Math.round(p.length_mm)}mm` : '';
+              return `<div class="step-profile-row">
+                <span>#${pid} (${lenStr})</span>
+                <span class="step-move-btns">
+                  <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                  <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="1" ${idx === totalSteps - 1 ? 'disabled' : ''}>↓</button>
+                </span>
+              </div>`;
+            })
+            .join('')}</div>`
+        : '';
+      return `<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}${st.has_cycle_warning ? ' has-cycle' : ''}" data-goto-step="${idx}">
+        <div class="step-card-head">
+          <div class="step-card-title-wrap">
+            <span class="step-badge">${st.step_index}</span>
+            <span class="step-card-title" title="${st.title}">${st.title}</span>
+          </div>
+          <button type="button" class="step-mini-btn" data-rename-step="${st.id}" title="重命名此步骤">✎</button>
+        </div>
+        <div class="step-card-meta">
+          <span>${st.profile_ids.length} 根型材</span>
+          <span>${st.joint_ids.length} 处连接</span>
+          ${st.has_cycle_warning ? '<span class="tag tag-conflict">死锁预警</span>' : ''}
+        </div>
+        ${hwChips ? `<div class="step-card-meta">${hwChips}</div>` : ''}
+        ${notesHtml}
+        ${profListHtml}
+      </div>`;
+    })
+    .join('');
+
+  inspectorBodyEl.innerHTML = `
+    <div class="step-toolbar">
+      <span class="muted">主跨方向: ${assemblyPlan.primary_span_axis} 轴 · DAG 边 ${assemblyPlan.dag.edges.length}</span>
+      <button id="btnResetAssemblyOrder" type="button" class="btn" style="padding:3px 9px;font-size:11px">恢复自动排布</button>
+    </div>
+    ${warningsHtml}
+    ${cardsHtml}
+  `;
+
+  document.getElementById('btnResetAssemblyOrder')?.addEventListener('click', () => {
+    pushHistory();
+    assemblyOverrides = { profile_step_map: {}, step_titles: {} };
+    recomputeAssemblyPlan(true);
+    updateProfileMaterials();
+    rebuildJointAndAnnotationVisuals();
+    renderPreviewInspector();
+    showToast('已恢复自动装配顺序');
+  });
+
+  inspectorBodyEl.querySelectorAll('[data-goto-step]').forEach((card) => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      gotoPreviewStep(Number(card.dataset.gotoStep));
+    });
+  });
+
+  inspectorBodyEl.querySelectorAll('[data-rename-step]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const stepId = btn.dataset.renameStep;
+      const st = assemblyPlan.steps.find((x) => x.id === stepId);
+      const next = window.prompt('请输入新的步骤名称：', st?.title || '');
+      if (next === null) return;
+      const trimmed = next.trim();
+      pushHistory();
+      assemblyOverrides = assemblyOverrides || { profile_step_map: {}, step_titles: {} };
+      assemblyOverrides.step_titles = assemblyOverrides.step_titles || {};
+      if (trimmed) assemblyOverrides.step_titles[stepId] = trimmed;
+      else delete assemblyOverrides.step_titles[stepId];
+      recomputeAssemblyPlan(true);
+      renderPreviewInspector();
+    });
+  });
+
+  inspectorBodyEl.querySelectorAll('[data-move-pid]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const pid = btn.dataset.movePid;
+      const dir = Number(btn.dataset.moveDir);
+      const targetOneBased = previewStepIdx + 1 + dir;
+      if (targetOneBased < 1 || targetOneBased > assemblyPlan.steps.length) return;
+      pushHistory();
+      assemblyOverrides = assemblyOverrides || { profile_step_map: {}, step_titles: {} };
+      assemblyOverrides.profile_step_map = assemblyOverrides.profile_step_map || {};
+      assemblyOverrides.profile_step_map[pid] = targetOneBased;
+      recomputeAssemblyPlan(true);
+      gotoPreviewStep(Math.max(0, Math.min(assemblyPlan.steps.length - 1, targetOneBased - 1)));
+    });
+  });
+}
+
+if (btnPreviewMode) btnPreviewMode.addEventListener('click', togglePreviewMode);
+if (mBtnPreviewMode) mBtnPreviewMode.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); togglePreviewMode(); });
+if (btnExitPreviewMode) btnExitPreviewMode.addEventListener('click', exitPreviewMode);
+if (btnStepPrev) btnStepPrev.addEventListener('click', () => { stopPreviewPlayback(); gotoPreviewStep(previewStepIdx - 1); });
+if (btnStepNext) btnStepNext.addEventListener('click', () => { stopPreviewPlayback(); gotoPreviewStep(previewStepIdx + 1); });
+if (previewStepSliderEl) {
+  previewStepSliderEl.addEventListener('input', () => {
+    stopPreviewPlayback();
+    gotoPreviewStep(Number(previewStepSliderEl.value));
+  });
+}
+if (chkUpcomingWireframeEl) {
+  chkUpcomingWireframeEl.addEventListener('change', () => {
+    previewShowUpcomingWireframe = chkUpcomingWireframeEl.checked;
+    updateProfileMaterials();
+  });
+}
+if (btnStepPlay) {
+  btnStepPlay.addEventListener('click', () => {
+    if (previewPlayTimer) {
+      stopPreviewPlayback();
+      return;
+    }
+    if (!assemblyPlan || assemblyPlan.steps.length <= 1) return;
+    if (previewStepIdx >= assemblyPlan.steps.length - 1) gotoPreviewStep(0);
+    btnStepPlay.textContent = '暂停';
+    previewPlayTimer = setInterval(() => {
+      if (!previewMode || !assemblyPlan) {
+        stopPreviewPlayback();
+        return;
+      }
+      if (previewStepIdx < assemblyPlan.steps.length - 1) {
+        gotoPreviewStep(previewStepIdx + 1);
+      } else {
+        stopPreviewPlayback();
+      }
+    }, 1200);
+  });
+}
 
 init().catch((err) => {
   statusTextEl.textContent = `初始化失败: ${err.message}`;

@@ -3,7 +3,7 @@
  * Ensures users get fresh releases immediately when online, while working offline.
  */
 
-const CACHE_NAME = 'maycad-machining-v1.0.32';
+const CACHE_NAME = 'maycad-machining-v2.0.0-alpha.1';
 
 const PRECACHE_ASSETS = [
   './',
@@ -17,6 +17,7 @@ const PRECACHE_ASSETS = [
   './core/scene_parser.js',
   './core/joint_detector.js',
   './core/compiler.js',
+  './core/assembly_engine.js',
   './core/excel_exporter.js',
   './vendor/three.module.js',
   './vendor/three.core.js',

@@ -771,6 +771,174 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   margin: 0;
 }
 
+.preview-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 25;
+  background: rgba(24, 29, 36, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 8px 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 440px;
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+}
+.preview-bar.hidden { display: none !important; }
+.preview-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preview-step-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.preview-slider {
+  flex: 1 1 auto;
+  min-width: 100px;
+  accent-color: #3b82f6;
+  cursor: pointer;
+}
+.preview-wire-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.step-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.step-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.step-card:hover { border-color: #64748b; }
+.step-card.active {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.12);
+  box-shadow: inset 3px 0 0 #3b82f6;
+}
+.step-card.done {
+  border-color: rgba(148, 163, 184, 0.35);
+  opacity: 0.85;
+}
+.step-card.has-cycle {
+  border-color: rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.12);
+}
+.step-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.step-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.step-badge {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #334155;
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.step-card.active .step-badge { background: #2563eb; }
+.step-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-card-meta {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.step-hw-chip {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  color: #cbd5e1;
+}
+.step-note {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: #fcd34d;
+  line-height: 1.4;
+}
+.step-profile-list {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.step-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: #cbd5e1;
+}
+.step-move-btns { display: inline-flex; gap: 4px; flex-shrink: 0; }
+.step-mini-btn {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: #232830;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+.step-mini-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.step-mini-btn:hover:not(:disabled) { border-color: #3b82f6; color: #93c5fd; }
+
 .assembly-row-break { display: none; }
 .mobile-topbar { display: none; }
 .mobile-brush-fab { display: none; }
@@ -1024,6 +1192,17 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
     padding: 3px 8px;
     white-space: nowrap;
   }
+
+  .preview-bar {
+    min-width: 0;
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    bottom: 60px;
+    padding: 8px 10px;
+  }
+  .preview-bar-row { flex-wrap: wrap; gap: 6px; }
+  .preview-bar .btn { padding: 4px 9px; font-size: 11.5px; }
+  .preview-step-label { font-size: 11.5px; }
 
   .assembly-bar {
     top: 8px;

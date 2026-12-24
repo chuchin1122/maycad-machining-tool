@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v1.0.32</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-alpha.1</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -51,6 +51,7 @@
         <button id="btnBomModal" class="btn">订单与配件</button>
         <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
         <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
+        <button id="btnPreviewMode" class="btn mode-btn">组装预演</button>
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
@@ -68,7 +69,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v1.0.32</span>
+        <span class="badge mobile-badge">v2.0.0-alpha.1</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -106,6 +107,22 @@
           <button id="btnPreviewAssembly" class="btn btn-primary">预览</button>
           <button id="btnDownloadAssemblyPng" class="btn">下载 PNG</button>
           <button id="btnExitAssemblyMode" class="btn">退出标识图</button>
+        </div>
+        <div id="previewBar" class="preview-bar hidden">
+          <div class="preview-bar-row">
+            <button id="btnStepPrev" class="btn" type="button">上一步</button>
+            <button id="btnStepPlay" class="btn btn-primary" type="button">播放</button>
+            <button id="btnStepNext" class="btn" type="button">下一步</button>
+            <span id="previewStepLabel" class="preview-step-label">第 1 / 1 步</span>
+            <button id="btnExitPreviewMode" class="btn" type="button">退出预演</button>
+          </div>
+          <div class="preview-bar-row">
+            <input id="previewStepSlider" class="preview-slider" type="range" min="0" max="0" value="0" />
+            <label class="preview-wire-toggle" title="以淡线框显示后续尚未安装的步骤">
+              <input id="chkUpcomingWireframe" class="bom-check" type="checkbox" />
+              <span>显示未装线框</span>
+            </label>
+          </div>
         </div>
         <div id="dropOverlay" class="drop-overlay hidden">松开以上传 .scene 文件</div>
         <div id="hoverTooltip" class="hover-tooltip hidden"></div>
@@ -222,6 +239,7 @@
         <div class="sheet-grid">
           <button id="mBtnSheetModal" class="sheet-action-btn sheet-action-primary" type="button">开料加工单</button>
           <button id="mBtnAssemblyMode" class="sheet-action-btn" type="button">尺寸标识图</button>
+          <button id="mBtnPreviewMode" class="sheet-action-btn" type="button">组装预演</button>
           <button id="mBtnBomModal" class="sheet-action-btn" type="button">订单与配件</button>
         </div>
       </div>
@@ -239,6 +257,7 @@
         <div class="sheet-list">
           <button id="mQuickSheet" class="sheet-list-btn sheet-action-primary" type="button">开料加工单</button>
           <button id="mQuickAssembly" class="sheet-list-btn" type="button">尺寸标识图</button>
+          <button id="mQuickPreview" class="sheet-list-btn" type="button">组装预演</button>
           <button id="mQuickBom" class="sheet-list-btn" type="button">订单与配件</button>
         </div>
       </div>
