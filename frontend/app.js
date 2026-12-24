@@ -217,9 +217,6 @@ const zAxisLine = new THREE.Line(
 );
 groundAxesGroup.add(xAxisLine, zAxisLine);
 scene.add(groundAxesGroup);
-const axesHelper = new THREE.AxesHelper(220);
-axesHelper.position.y = 2;
-scene.add(axesHelper);
 
 const profilesGroup = new THREE.Group();
 const jointsGroup = new THREE.Group();
@@ -281,7 +278,6 @@ function captureCleanFrameSnapshot() {
   const prevAnnVis = annotationsGroup.visible;
   const prevMarkerVis = markerGroup.visible;
   const prevGridVis = groundAxesGroup.visible;
-  const prevAxesVis = axesHelper.visible;
   const prevXray = xrayEnabled;
   const prevSize = new THREE.Vector2();
   renderer.getSize(prevSize);
@@ -296,7 +292,6 @@ function captureCleanFrameSnapshot() {
     annotationsGroup.visible = false;
     markerGroup.visible = false;
     groundAxesGroup.visible = false;
-    axesHelper.visible = false;
     scene.background = new THREE.Color(0xffffff);
     if (xrayEnabled) {
       xrayEnabled = false;
@@ -327,7 +322,6 @@ function captureCleanFrameSnapshot() {
     annotationsGroup.visible = prevAnnVis;
     markerGroup.visible = prevMarkerVis;
     groundAxesGroup.visible = prevGridVis;
-    axesHelper.visible = prevAxesVis;
     if (prevXray !== xrayEnabled) {
       xrayEnabled = prevXray;
       updateProfileMaterials();
@@ -3741,7 +3735,6 @@ function enterAssemblyMode() {
     annVis: annotationsGroup.visible,
     markerVis: markerGroup.visible,
     groundVis: groundAxesGroup.visible,
-    axesVis: axesHelper.visible,
     xray: xrayEnabled,
   };
   scene.background = new THREE.Color(0xffffff);
@@ -3749,7 +3742,6 @@ function enterAssemblyMode() {
   annotationsGroup.visible = false;
   markerGroup.visible = false;
   groundAxesGroup.visible = false;
-  axesHelper.visible = false;
   if (xrayEnabled) {
     xrayEnabled = false;
     updateProfileMaterials();
@@ -3775,7 +3767,6 @@ function exitAssemblyMode() {
     annotationsGroup.visible = asmSavedState.annVis;
     markerGroup.visible = asmSavedState.markerVis;
     groundAxesGroup.visible = asmSavedState.groundVis;
-    axesHelper.visible = asmSavedState.axesVis;
     if (asmSavedState.xray !== xrayEnabled) {
       xrayEnabled = asmSavedState.xray;
       updateProfileMaterials();
@@ -3894,7 +3885,6 @@ function renderAssemblyCompositeCanvas() {
   annotationsGroup.visible = false;
   markerGroup.visible = false;
   groundAxesGroup.visible = false;
-  axesHelper.visible = false;
 
   // Temporarily render Three.js at exact (canvasW, frameH) landscape resolution when viewport is narrower
   const needTempResize = canvasW !== viewW || frameH !== viewH;
@@ -4745,7 +4735,6 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
   const prevAnnVis = annotationsGroup.visible;
   const prevMarkerVis = markerGroup.visible;
   const prevGridVis = groundAxesGroup.visible;
-  const prevAxesVis = axesHelper.visible;
   const prevXray = xrayEnabled;
   const prevSize = new THREE.Vector2();
   renderer.getSize(prevSize);
@@ -4771,7 +4760,6 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     annotationsGroup.visible = false;
     markerGroup.visible = false;
     groundAxesGroup.visible = false;
-    axesHelper.visible = false;
     scene.background = new THREE.Color(0xffffff);
 
     const curSet = new Set(step.highlight_profile_ids || step.new_profile_ids || step.profile_ids || []);
@@ -4881,7 +4869,6 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     annotationsGroup.visible = prevAnnVis;
     markerGroup.visible = prevMarkerVis;
     groundAxesGroup.visible = prevGridVis;
-    axesHelper.visible = prevAxesVis;
     xrayEnabled = prevXray;
     for (const st of prevMeshStates) {
       st.m.visible = st.vis;
