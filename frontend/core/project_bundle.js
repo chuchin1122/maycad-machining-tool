@@ -1,13 +1,13 @@
 /**
  * Zero-dependency pure JS container module for `.mctool` single-file project bundles.
  * Packs raw `.scene` text (byte-lossless incl. UTF-8 BOM & LF/CRLF preservation)
- * together with the exact `.project.json` payload, integrity hash, and geometry fingerprint.
+ * together with the complete project payload, integrity hash, and geometry fingerprint.
  * No DOM dependencies — works identically in browser and Node.js.
  */
 
 export const MCTOOL_FORMAT = 'mctool';
 export const MCTOOL_FORMAT_VERSION = 1;
-export const MCTOOL_APP_VERSION = 'v2.0.0-beta.8';
+export const MCTOOL_APP_VERSION = 'v2.0.0-beta.9';
 
 const UTF8_BOM_BYTES = new Uint8Array([0xef, 0xbb, 0xbf]);
 
@@ -86,15 +86,14 @@ export function computeContentHash(text) {
 function stripKnownProjectExtensions(name) {
   let base = String(name || '').trim();
   if (!base) return 'project';
-  // Iteratively strip any stacked suffixes like `.scene.mctool`, `.mctool.mctool`, `.project.json`
+  // Iteratively strip any stacked suffixes like `.scene.mctool`, `.mctool.mctool`, `.json`
   let prev;
   do {
     prev = base;
     base = base
       .replace(/\.mctool$/i, '')
-      .replace(/\.project\.json$/i, '')
-      .replace(/\.scene$/i, '')
-      .replace(/\.json$/i, '');
+      .replace(/\.(?:project\.)?json$/i, '')
+      .replace(/\.scene$/i, '');
   } while (base !== prev);
   base = base.replace(/[\\/:*?"<>|]+/g, '_').trim();
   return base || 'project';

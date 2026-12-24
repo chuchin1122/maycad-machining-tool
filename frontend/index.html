@@ -21,11 +21,11 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.8</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.9</span></div>
       <div class="toolbar-group">
-        <label class="btn btn-accent-outline" title="打开本地 .mctool / .scene / .project.json（也可直接拖入视口）">
+        <label class="btn btn-accent-outline" title="打开本地 .mctool 工程文件或 MayCAD .scene 图纸（也可直接拖入视口）">
           打开文件
-          <input id="fileInput" type="file" accept=".mctool,.scene,.json,application/json,text/xml,application/octet-stream" hidden />
+          <input id="fileInput" type="file" accept=".mctool,.scene,text/xml,application/octet-stream" hidden />
         </label>
         <div id="recentDropdown" class="dropdown">
           <button id="recentDropdownBtn" class="btn dropdown-trigger" type="button">
@@ -64,13 +64,12 @@
             <span class="dropdown-caret">▾</span>
           </button>
           <div id="projectDropdownMenu" class="dropdown-menu dropdown-menu-right hidden">
-            <button id="pmOpenProject" class="dd-item dd-action" type="button">打开工程 (.mctool / .json)</button>
-            <button id="pmUpdateScene" class="dd-item dd-action" type="button">更新源 .scene</button>
+            <button id="pmOpenProject" class="dd-item dd-action" type="button">打开工程 (.mctool)</button>
+            <button id="pmUpdateScene" class="dd-item dd-action" type="button" title="在 MayCAD 改图后导入新 .scene，自动保留未变动位置的标注">改图同步（保留标注）</button>
             <button id="pmExportRawScene" class="dd-item dd-action" type="button">导出原始 .scene</button>
-            <button id="pmExportLegacyJson" class="dd-item dd-action" type="button">导出旧版 .project.json</button>
           </div>
         </div>
-        <input id="projectInput" type="file" accept=".mctool,.scene,.json,application/json,text/xml,application/octet-stream" hidden />
+        <input id="projectInput" type="file" accept=".mctool,.scene,text/xml,application/octet-stream" hidden />
         <input id="updateSceneInput" type="file" accept=".scene,text/xml,application/octet-stream" hidden />
       </div>
       <div id="statusText" class="status-text">就绪</div>
@@ -81,7 +80,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.0.0-beta.8</span>
+        <span class="badge mobile-badge">v2.0.0-beta.9</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -136,7 +135,7 @@
             </label>
           </div>
         </div>
-        <div id="dropOverlay" class="drop-overlay hidden">松开以打开 .mctool / .scene / .project.json 文件</div>
+        <div id="dropOverlay" class="drop-overlay hidden">松开以打开 .mctool 工程文件或 .scene 图纸</div>
         <div id="hoverTooltip" class="hover-tooltip hidden"></div>
         <button id="btnMobileBrushFab" class="mobile-brush-fab" type="button" aria-label="切换标注画笔">
           <span id="mobileBrushDot" class="mobile-brush-dot"></span>
@@ -269,7 +268,6 @@
           <span>去除客户名 / 日期 / 内部备用量（外发脱敏）</span>
         </label>
         <div class="modal-actions-row">
-          <button id="btnExportLegacyFromModal" class="btn" type="button">导出旧版 .project.json</button>
           <button id="btnConfirmExportMctool" class="btn btn-primary" type="button">导出 .mctool</button>
         </div>
       </div>
@@ -280,7 +278,7 @@
   <div id="sceneUpdateModal" class="modal-backdrop hidden">
     <div class="modal-card modal-compact">
       <div class="modal-header">
-        <span>源 .scene 更新与标注迁移结果</span>
+        <span>改图同步完成</span>
         <button id="btnCloseSceneUpdate" class="btn-link" type="button">关闭</button>
       </div>
       <div id="sceneUpdateReportBody" class="modal-body-stack"></div>
@@ -321,10 +319,9 @@
           <button id="mBtnOpenScene" class="sheet-action-btn sheet-action-accent" type="button">打开 .mctool / .scene</button>
           <button id="mBtnRecentFiles" class="sheet-action-btn" type="button">最近打开文件</button>
           <button id="mBtnExportProject" class="sheet-action-btn" type="button">保存 .mctool</button>
-          <button id="mBtnOpenProject" class="sheet-action-btn" type="button">打开工程</button>
-          <button id="mBtnUpdateScene" class="sheet-action-btn" type="button">更新源 .scene</button>
+          <button id="mBtnOpenProject" class="sheet-action-btn" type="button">打开工程 (.mctool)</button>
+          <button id="mBtnUpdateScene" class="sheet-action-btn" type="button" title="在 MayCAD 改图后导入新 .scene，自动保留未变动位置的标注">改图同步（保留标注）</button>
           <button id="mBtnExportRawScene" class="sheet-action-btn" type="button">导出原始 .scene</button>
-          <button id="mBtnExportLegacyJson" class="sheet-action-btn" type="button">导出旧版 JSON</button>
         </div>
         <div class="sheet-group-title">视图与操作</div>
         <div class="sheet-grid">

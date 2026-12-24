@@ -1334,12 +1334,19 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   const profileToStepIdx = new Map();
   const jointToStepIdx = new Map();
   const cumulative = [];
+  const looseSeen = new Set();
 
   const nonEmpty = plannedSteps.filter((st) => (st.new_profile_ids || []).length > 0);
   const finalSteps = nonEmpty.map((st, idx) => {
     const newIds = st.new_profile_ids.map(String);
     const existingIds = (st.existing_profile_ids || []).map(String);
     const visibleIds = Array.from(new Set((st.visible_profile_ids || [...existingIds, ...newIds]).map(String)));
+    const highlightIds = Array.from(new Set((st.highlight_profile_ids || newIds).map(String)));
+    const looseNewIds = highlightIds.filter((pid) => {
+      if (looseSeen.has(pid)) return false;
+      looseSeen.add(pid);
+      return true;
+    });
     for (const pid of newIds) {
       if (!cumulative.includes(pid)) cumulative.push(pid);
       if (!profileToStepIdx.has(pid)) profileToStepIdx.set(pid, idx);
@@ -1370,6 +1377,8 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
       title,
       profile_ids: newIds,
       new_profile_ids: newIds,
+      highlight_profile_ids: highlightIds,
+      loose_new_profile_ids: looseNewIds,
       existing_profile_ids: existingIds,
       visible_profile_ids: visibleIds,
       cumulative_profile_ids: [...cumulative],

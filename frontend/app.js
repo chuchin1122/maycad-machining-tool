@@ -44,14 +44,12 @@ const projectDropdownMenuEl = document.getElementById('projectDropdownMenu');
 const pmOpenProject = document.getElementById('pmOpenProject');
 const pmUpdateScene = document.getElementById('pmUpdateScene');
 const pmExportRawScene = document.getElementById('pmExportRawScene');
-const pmExportLegacyJson = document.getElementById('pmExportLegacyJson');
 const projectInputEl = document.getElementById('projectInput');
 const updateSceneInputEl = document.getElementById('updateSceneInput');
 const saveMctoolModalEl = document.getElementById('saveMctoolModal');
 const mctoolFilenameInputEl = document.getElementById('mctoolFilenameInput');
 const chkMctoolSanitizeEl = document.getElementById('chkMctoolSanitize');
 const btnConfirmExportMctool = document.getElementById('btnConfirmExportMctool');
-const btnExportLegacyFromModal = document.getElementById('btnExportLegacyFromModal');
 const btnCloseSaveMctool = document.getElementById('btnCloseSaveMctool');
 const sceneUpdateModalEl = document.getElementById('sceneUpdateModal');
 const sceneUpdateReportBodyEl = document.getElementById('sceneUpdateReportBody');
@@ -59,7 +57,6 @@ const btnCloseSceneUpdate = document.getElementById('btnCloseSceneUpdate');
 const btnConfirmSceneUpdate = document.getElementById('btnConfirmSceneUpdate');
 const mBtnUpdateScene = document.getElementById('mBtnUpdateScene');
 const mBtnExportRawScene = document.getElementById('mBtnExportRawScene');
-const mBtnExportLegacyJson = document.getElementById('mBtnExportLegacyJson');
 const statusTextEl = document.getElementById('statusText');
 const dropOverlayEl = document.getElementById('dropOverlay');
 const hoverTooltipEl = document.getElementById('hoverTooltip');
@@ -1332,7 +1329,7 @@ function updateProfileMaterials() {
   if (previewMode && assemblyPlan?.steps?.length) {
     const steps = assemblyPlan.steps;
     const curStep = steps[Math.min(previewStepIdx, steps.length - 1)];
-    const curSet = new Set(curStep.new_profile_ids || curStep.profile_ids || []);
+    const curSet = new Set(curStep.highlight_profile_ids || curStep.new_profile_ids || curStep.profile_ids || []);
     const doneSet = new Set(curStep.existing_profile_ids || []);
     const visSet = new Set(curStep.visible_profile_ids || [...doneSet, ...curSet]);
 
@@ -2651,17 +2648,6 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeRecentDropdown();
 });
 
-function buildProjectExportFilename(sourceFile) {
-  let base = String(sourceFile || 'project').trim();
-  // Strip known extensions and any previous _YYYYMMDD_HHMMSS suffix
-  base = base.replace(/\.project\.json$/i, '').replace(/\.scene$/i, '').replace(/\.json$/i, '');
-  base = base.replace(/_\d{8}_\d{6}$/, '');
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${base}_${ts}.project.json`;
-}
-
 function buildCurrentProjectPayload() {
   return {
     schema_version: PROJECT_SCHEMA_VERSION,
@@ -2678,17 +2664,6 @@ function buildCurrentProjectPayload() {
       extra_items: customItems,
     },
   };
-}
-
-function exportLegacyProjectJson() {
-  if (!currentPayload) {
-    alert('请先打开一个 .scene 或 .mctool 文件后再导出工程。');
-    return;
-  }
-  const proj = buildCurrentProjectPayload();
-  const blob = new Blob([JSON.stringify(proj, null, 2)], { type: 'application/json' });
-  downloadBlob(blob, buildProjectExportFilename(proj.source_file));
-  showToast('已导出旧版 .project.json');
 }
 
 function exportRawSceneFile() {
@@ -2736,10 +2711,8 @@ if (pmUpdateScene) pmUpdateScene.addEventListener('click', () => {
   updateSceneInputEl?.click();
 });
 if (pmExportRawScene) pmExportRawScene.addEventListener('click', () => { closeProjectDropdown(); exportRawSceneFile(); });
-if (pmExportLegacyJson) pmExportLegacyJson.addEventListener('click', () => { closeProjectDropdown(); exportLegacyProjectJson(); });
 if (btnCloseSaveMctool) btnCloseSaveMctool.addEventListener('click', () => saveMctoolModalEl?.classList.add('hidden'));
 if (saveMctoolModalEl) saveMctoolModalEl.addEventListener('click', (e) => { if (e.target === saveMctoolModalEl) saveMctoolModalEl.classList.add('hidden'); });
-if (btnExportLegacyFromModal) btnExportLegacyFromModal.addEventListener('click', () => { saveMctoolModalEl?.classList.add('hidden'); exportLegacyProjectJson(); });
 if (btnConfirmExportMctool) {
   btnConfirmExportMctool.addEventListener('click', () => {
     if (!currentPayload || !rawSceneText) return;
@@ -2866,55 +2839,6 @@ function applyProjectState(project) {
   customItems = normalizeExtraToCustom(importedList);
 }
 
-async function importProjectFromFile(file, preReadText = null) {
-  if (!file) return;
-  if (!currentPayload) {
-    const msg = '请先打开对应的 .scene 文件，或直接打开单文件 .mctool 工程存档。';
-    showStatusError(msg);
-    alert(msg);
-    return;
-  }
-  try {
-    const rawText = preReadText !== null ? preReadText : await file.text();
-    const project = JSON.parse(rawText);
-    if (!project || typeof project !== 'object') throw new Error('工程文件格式无效');
-    for (const k of ['source_file', 'annotations', 'manual_holes']) {
-      if (!(k in project)) throw new Error(`工程文件缺少必填字段: ${k}`);
-    }
-    const warnings = [];
-    const curSrc = currentPayload.summary.source_file;
-    const projSrc = String(project.source_file || '').trim();
-    if (curSrc && projSrc && curSrc !== projSrc) {
-      warnings.push(`工程存档来源文件为 '${projSrc}'，与当前打开的 '${curSrc}' 不一致。`);
-    }
-    const validSet = new Set(currentPayload.joints.map((j) => String(j.joint_id)));
-    const missingJoints = Object.keys(project.annotations || {}).filter((jid) => !validSet.has(String(jid)));
-    if (missingJoints.length > 0) {
-      const preview = missingJoints.slice(0, 5).join(', ');
-      const suffix = missingJoints.length > 5 ? ` 等共 ${missingJoints.length} 个` : '';
-      warnings.push(`当前模型中找不到以下已存档节点: ${preview}${suffix}（已保留在存档记录中，未静默丢弃）。`);
-    }
-    const projRulesVer = String(project.rules_version || '');
-    const curRulesVer = String(rulesConfig?.rules_version || '');
-    if (projRulesVer && curRulesVer && projRulesVer !== curRulesVer) {
-      warnings.push(`工程规则版本 (${projRulesVer}) 与当前规则版本 (${curRulesVer}) 不同。`);
-    }
-
-    pushHistory();
-    applyProjectState(project);
-    refreshCompiled();
-    if (warnings.length) {
-      alert(`工程已导入，请注意以下提示：\n- ${warnings.join('\n- ')}`);
-    } else {
-      showToast(`已导入工程：${file.name}`);
-    }
-  } catch (err) {
-    const msg = `解析工程文件失败: ${err.message}`;
-    showStatusError(msg);
-    alert(msg);
-  }
-}
-
 async function importMctoolFile(file, preReadText = null) {
   if (!file) return;
   showStatusOk(`正在打开工程 ${file.name}...`);
@@ -2978,9 +2902,9 @@ function renderSceneUpdateReport(report, newFileName) {
   }
   sceneUpdateReportBodyEl.innerHTML =
     `<div class="mig-stats">` +
-    `<div class="mig-stat-card"><div class="mig-stat-num ok">${kept}</div><div class="mig-stat-lbl">直接保留</div></div>` +
-    `<div class="mig-stat-card"><div class="mig-stat-num warn">${review}</div><div class="mig-stat-lbl">改动需复核</div></div>` +
-    `<div class="mig-stat-card"><div class="mig-stat-num del">${removed}</div><div class="mig-stat-lbl">失效已移除</div></div>` +
+    `<div class="mig-stat-card"><div class="mig-stat-num ok">${kept}</div><div class="mig-stat-lbl">原标注已自动保留</div></div>` +
+    `<div class="mig-stat-card"><div class="mig-stat-num warn">${review}</div><div class="mig-stat-lbl">关联型材已改动（建议复核）</div></div>` +
+    `<div class="mig-stat-card"><div class="mig-stat-num del">${removed}</div><div class="mig-stat-lbl">对应结构已删除（已清理）</div></div>` +
     `</div>` +
     `<div class="mig-detail-box">${lines.join('')}</div>`;
   sceneUpdateModalEl?.classList.remove('hidden');
@@ -3049,25 +2973,14 @@ async function openAnyFile(file) {
     await uploadSceneFile(file);
     return;
   }
-  if (lower.endsWith('.json')) {
-    const txt = await file.text();
-    if (isMctoolText(txt)) {
-      await importMctoolFile(file, txt);
-    } else {
-      await importProjectFromFile(file, txt);
-    }
-    return;
-  }
   // Extension fallback (e.g. mobile browser strips extension): inspect content
   const txt = await file.text();
   if (isMctoolText(txt)) {
     await importMctoolFile(file, txt);
   } else if (txt.trimStart().startsWith('<?xml') || txt.includes('<scene>')) {
     await uploadSceneFile(file);
-  } else if (txt.trimStart().startsWith('{')) {
-    await importProjectFromFile(file, txt);
   } else {
-    const msg = `不支持的文件格式: ${file.name}`;
+    const msg = '仅支持打开 .mctool 工程文件或 MayCAD .scene 图纸';
     showStatusError(msg);
     alert(msg);
   }
@@ -3144,7 +3057,7 @@ fileInputEl.addEventListener('change', (e) => {
 
 viewportEl.addEventListener('dragover', (e) => {
   e.preventDefault();
-  dropOverlayEl.textContent = '松开以打开 .mctool / .scene / .project.json 文件';
+  dropOverlayEl.textContent = '松开以打开 .mctool 工程文件或 .scene 图纸';
   dropOverlayEl.classList.remove('hidden');
 });
 viewportEl.addEventListener('dragleave', (e) => { if (e.target === viewportEl) dropOverlayEl.classList.add('hidden'); });
@@ -3989,7 +3902,6 @@ if (mBtnUpdateScene) mBtnUpdateScene.addEventListener('click', () => {
   updateSceneInputEl?.click();
 });
 if (mBtnExportRawScene) mBtnExportRawScene.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); exportRawSceneFile(); });
-if (mBtnExportLegacyJson) mBtnExportLegacyJson.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); exportLegacyProjectJson(); });
 if (mBtnResetView) mBtnResetView.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnResetView.click(); });
 if (mBtnToggleXray) mBtnToggleXray.addEventListener('click', () => btnToggleXray.click());
 if (mBtnToggleJoints) mBtnToggleJoints.addEventListener('click', () => btnToggleJoints.click());
@@ -4136,6 +4048,7 @@ function renderPreviewInspector() {
       const notesHtml = (st.constraint_notes || []).length
         ? `<div class="step-note">⚠ ${st.constraint_notes.slice(0, 2).join('；')}</div>`
         : '';
+      const looseIds = Array.isArray(st.loose_new_profile_ids) ? st.loose_new_profile_ids : (st.new_profile_ids || st.profile_ids);
       const lockedCam = assemblyOverrides?.step_cameras?.[st.id];
       const profListHtml = isCur
         ? `<div class="step-cam-row" style="margin-top:6px">
@@ -4143,19 +4056,21 @@ function renderPreviewInspector() {
               ${lockedCam ? '已锁定说明书视角 · 点击重置' : '设为本步说明书视角'}
             </button>
           </div>
-          <div class="step-profile-list">${st.profile_ids
-            .map((pid) => {
-              const p = getProfileById(pid);
-              const lenStr = p ? `${Math.round(p.length_mm)}mm` : '';
-              return `<div class="step-profile-row">
-                <span>#${pid} (${lenStr})</span>
-                <span class="step-move-btns">
-                  <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                  <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="1" ${idx === totalSteps - 1 ? 'disabled' : ''}>↓</button>
-                </span>
-              </div>`;
-            })
-            .join('')}</div>`
+          <div class="step-profile-list">${looseIds.length === 0
+            ? `<div class="step-profile-row"><span class="muted">无新增散件（直接使用已装半成品锁紧）</span></div>`
+            : looseIds
+                .map((pid) => {
+                  const p = getProfileById(pid);
+                  const lenStr = p ? `${Math.round(p.length_mm)}mm` : '';
+                  return `<div class="step-profile-row">
+                    <span>#${pid} (${lenStr})</span>
+                    <span class="step-move-btns">
+                      <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                      <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="1" ${idx === totalSteps - 1 ? 'disabled' : ''}>↓</button>
+                    </span>
+                  </div>`;
+                })
+                .join('')}</div>`
         : '';
       const kindTag = (st.step_kind || st.kind) === 'merge'
         ? '<span class="step-kind-pill merge">总装合拢</span>'
@@ -4163,6 +4078,9 @@ function renderPreviewInspector() {
       const mergeLine = (st.step_kind === 'merge' && st.merged_subassemblies?.length)
         ? `<div class="step-merge-info">合入：${st.merged_subassemblies.join(' + ')}</div>`
         : '';
+      const countText = (st.step_kind === 'merge' && st.merged_subassemblies?.length && looseIds.length === 0)
+        ? '无新增散件'
+        : `${looseIds.length} 根型材`;
       return `<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}${st.has_cycle_warning ? ' has-cycle' : ''}" data-goto-step="${idx}">
         <div class="step-card-head">
           <div class="step-card-title-wrap">
@@ -4174,7 +4092,7 @@ function renderPreviewInspector() {
         </div>
         ${mergeLine}
         <div class="step-card-meta">
-          <span>${(st.new_profile_ids || st.profile_ids).length} 根型材</span>
+          <span>${countText}</span>
           <span>${st.joint_ids.length} 处连接</span>
           <span>画面 ${(st.visible_profile_ids || st.profile_ids).length} 根</span>
           ${st.has_cycle_warning ? '<span class="tag tag-conflict">死锁预警</span>' : ''}
@@ -4361,7 +4279,7 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     axesHelper.visible = false;
     scene.background = new THREE.Color(0xffffff);
 
-    const curSet = new Set(step.new_profile_ids || step.profile_ids || []);
+    const curSet = new Set(step.highlight_profile_ids || step.new_profile_ids || step.profile_ids || []);
     const doneSet = new Set(step.existing_profile_ids || []);
     const visSet = new Set(step.visible_profile_ids || [...doneSet, ...curSet]);
 
@@ -4421,9 +4339,10 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     renderer.render(scene, snapCam);
     const dataUrl = renderer.domElement.toDataURL('image/png');
 
-    // Project midpoint of each newly added profile into normalized [0, 1] image coords
+    // Project midpoint ONLY for first-time loose new profiles (avoid re-labeling pre-assembled subassemblies)
     const callouts = [];
-    for (const pid of step.profile_ids) {
+    const calloutIds = Array.isArray(step.loose_new_profile_ids) ? step.loose_new_profile_ids : (step.profile_ids || []);
+    for (const pid of calloutIds) {
       const p = getProfileById(pid);
       const info = partIndex?.byProfileId?.get(String(pid));
       if (!p || !info) continue;

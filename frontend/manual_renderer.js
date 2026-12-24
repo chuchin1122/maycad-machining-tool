@@ -330,11 +330,19 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
   s += `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="19" rx="5" fill="${pillBg}" stroke="${pillStroke}" stroke-width="1"/>`;
   s += `<text x="${pillX + pillW / 2}" y="${titleY}" text-anchor="middle" dominant-baseline="central" font-size="10.5" font-weight="700" fill="${pillFg}">${pillText}</text>`;
 
+  const looseNewIds = Array.isArray(step.loose_new_profile_ids)
+    ? step.loose_new_profile_ids
+    : (step.new_profile_ids || step.profile_ids || []);
+
   s += `<text x="${pillX + pillW + 8}" y="${titleY}" dominant-baseline="central" font-size="14.5" font-weight="700" fill="#0f172a">步骤 ${step.step_index} / ${totalSteps} · ${esc(step.title)}</text>`;
   const rightCountLabel = isMerge
-    ? `本步合入 ${(step.new_profile_ids || step.profile_ids).length} 根`
-    : `本步 ${step.profile_ids.length} 根`;
-  s += `<text x="${cardX + cardW - 16}" y="${titleY}" text-anchor="end" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${isMerge ? '#0f766e' : '#2563eb'}">${rightCountLabel}</text>`;
+    ? (mergedList.length && looseNewIds.length === 0
+      ? '合入已装半成品 · 无新增散件'
+      : mergedList.length
+        ? `合入半成品 · 新增 ${looseNewIds.length} 根`
+        : `本步新增 ${looseNewIds.length} 根`)
+    : `本步 ${looseNewIds.length} 根`;
+  s += `<text x="${cardX + cardW - 16}" y="${titleY}" text-anchor="end" dominant-baseline="central" font-size="11" font-weight="600" fill="${isMerge ? '#0f766e' : '#2563eb'}">${rightCountLabel}</text>`;
 
   if (isMerge && mergedList.length) {
     s += `<text x="${pillX}" y="${cardY + 38}" dominant-baseline="central" font-size="10.5" font-weight="600" fill="#475569">合入：${esc(mergedList.join(' + '))}</text>`;
@@ -378,16 +386,32 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     }
   }
 
-  // Right zone: current-step aluminum parts ONLY (strictly NO hardware counts)
+  // Right zone: optional merged subassembly chips + first-time loose aluminum parts ONLY (zero duplicates, zero hardware!)
   const sideX = imgX + imgW + 14;
   const sideY = imgY;
   const sideW = cardW - 14 - imgW - 14 - 14;
   s += `<rect x="${sideX}" y="${sideY}" width="${sideW}" height="${imgH}" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>`;
-  s += `<text x="${sideX + 10}" y="${sideY + 18}" font-size="12" font-weight="700" fill="#0f172a">本步型材</text>`;
-  s += `<line x1="${sideX + 8}" y1="${sideY + 28}" x2="${sideX + sideW - 8}" y2="${sideY + 28}" stroke="#cbd5e1" stroke-width="0.9"/>`;
+
+  let py = sideY + 18;
+  if (isMerge && mergedList.length > 0) {
+    s += `<text x="${sideX + 10}" y="${py}" font-size="11.5" font-weight="700" fill="#0f766e">本步合入半成品</text>`;
+    py += 10;
+    s += `<line x1="${sideX + 8}" y1="${py}" x2="${sideX + sideW - 8}" y2="${py}" stroke="#99f6e4" stroke-width="1"/>`;
+    py += 10;
+    for (const label of mergedList) {
+      s += `<rect x="${sideX + 10}" y="${py}" width="${sideW - 20}" height="21" rx="5" fill="#ccfbf1" stroke="#0f766e" stroke-width="0.9"/>`;
+      s += `<text x="${sideX + 18}" y="${py + 10.5}" dominant-baseline="central" font-size="10.5" font-weight="700" fill="#115e59">${esc(label)}</text>`;
+      py += 26;
+    }
+    py += 8;
+  }
+
+  s += `<text x="${sideX + 10}" y="${py}" font-size="12" font-weight="700" fill="#0f172a">本步型材</text>`;
+  py += 10;
+  s += `<line x1="${sideX + 8}" y1="${py}" x2="${sideX + sideW - 8}" y2="${py}" stroke="#cbd5e1" stroke-width="0.9"/>`;
 
   const stepPartMap = new Map();
-  for (const pid of step.profile_ids || []) {
+  for (const pid of looseNewIds) {
     const info = partIndex?.byProfileId?.get(String(pid));
     if (!info) continue;
     if (!stepPartMap.has(info.part_no)) {
@@ -402,20 +426,23 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
   );
   const procLegendH = stepProcCodes.length > 0 ? 38 : 0;
 
-  let py = sideY + 42;
+  py += 12;
   const maxPy = sideY + imgH - 46 - procLegendH;
-  const stepRowH = stepParts.length > 0
-    ? Math.min(44, Math.max(26, Math.floor((maxPy - py) / stepParts.length)))
-    : 34;
-  for (const sp of stepParts) {
-    if (py + stepRowH > maxPy + 16) break;
-    const midY = py + stepRowH * 0.35;
-    s += renderPartBadgeSvg(sideX + 19, midY, sp.part_no, 9, '#2563eb', '#2563eb', '#ffffff');
-    s += `<text x="${sideX + 34}" y="${midY}" dominant-baseline="central" font-size="11.5" font-weight="700" fill="#0f172a">${Math.round(sp.length_mm)} mm</text>`;
-    s += `<text x="${sideX + sideW - 10}" y="${midY}" text-anchor="end" dominant-baseline="central" font-size="12" font-weight="800" fill="#1d4ed8">×${sp.step_qty}</text>`;
-    s += `<text x="${sideX + 34}" y="${midY + 14}" dominant-baseline="central" font-size="9.5" fill="#64748b">${esc(sp.display_spec)} · ${esc(sp.machining_summary)}</text>`;
-    s += `<line x1="${sideX + 10}" y1="${py + stepRowH - 2}" x2="${sideX + sideW - 10}" y2="${py + stepRowH - 2}" stroke="#e2e8f0" stroke-width="0.8"/>`;
-    py += stepRowH;
+  if (stepParts.length === 0) {
+    s += `<text x="${sideX + sideW / 2}" y="${py + 22}" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">无新增散件</text>`;
+    s += `<text x="${sideX + sideW / 2}" y="${py + 39}" text-anchor="middle" font-size="9.5" fill="#64748b">直接使用已装半成品锁紧</text>`;
+  } else {
+    const stepRowH = Math.min(44, Math.max(26, Math.floor((maxPy - py) / stepParts.length)));
+    for (const sp of stepParts) {
+      if (py + stepRowH > maxPy + 16) break;
+      const midY = py + stepRowH * 0.35;
+      s += renderPartBadgeSvg(sideX + 19, midY, sp.part_no, 9, '#2563eb', '#2563eb', '#ffffff');
+      s += `<text x="${sideX + 34}" y="${midY}" dominant-baseline="central" font-size="11.5" font-weight="700" fill="#0f172a">${Math.round(sp.length_mm)} mm</text>`;
+      s += `<text x="${sideX + sideW - 10}" y="${midY}" text-anchor="end" dominant-baseline="central" font-size="12" font-weight="800" fill="#1d4ed8">×${sp.step_qty}</text>`;
+      s += `<text x="${sideX + 34}" y="${midY + 14}" dominant-baseline="central" font-size="9.5" fill="#64748b">${esc(sp.display_spec)} · ${esc(sp.machining_summary)}</text>`;
+      s += `<line x1="${sideX + 10}" y1="${py + stepRowH - 2}" x2="${sideX + sideW - 10}" y2="${py + stepRowH - 2}" stroke="#e2e8f0" stroke-width="0.8"/>`;
+      py += stepRowH;
+    }
   }
 
   // Optional compact process badge legend (no quantities, clickable to play demo video)
