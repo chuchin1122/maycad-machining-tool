@@ -639,11 +639,13 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
         length_mm: pdata.length_mm,
         per_set_qty: 0,
         sample_profile_id: pid,
+        profile_ids: [],
         end_features: deepClone(pdata.end_features),
         side_features: deepClone(pdata.side_features),
       });
     }
     machMap.get(sig).per_set_qty += 1;
+    machMap.get(sig).profile_ids.push(pid);
   }
 
   const machiningGroups = Array.from(machMap.values())
@@ -734,4 +736,109 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
       conflict_count: conflicts.length,
     },
   };
+}
+
+function summarizeMachiningForManual(endFeatures, sideFeatures) {
+  const tags = [];
+  const sCount = (endFeatures?.start || []).length;
+  const eCount = (endFeatures?.end || []).length;
+  const tapTotal = sCount + eCount;
+  if (sCount > 0 && eCount > 0) {
+    tags.push(tapTotal === 2 ? '两头攻丝' : `两头攻丝(${sCount}+${eCount})`);
+  } else if (tapTotal > 0) {
+    tags.push(tapTotal > 1 ? `单端攻丝×${tapTotal}` : '单端攻丝');
+  }
+  const sideList = sideFeatures || [];
+  const whistleCount = sideList.filter((sf) => sf.op_type === 'whistle_hole').length;
+  if (whistleCount > 0) {
+    tags.push(whistleCount > 1 ? `口哨孔×${whistleCount}` : '口哨孔×1');
+  }
+  const holeCount = sideList.filter((sf) => sf.op_type === 'countersunk_through' || sf.op_type === 'through_hole').length;
+  if (holeCount > 0) {
+    tags.push(`侧面孔×${holeCount}`);
+  }
+  return tags.length > 0 ? tags.join(' / ') : '纯下料';
+}
+
+/**
+ * Unified part numbering shared between 《开料加工单》 and 《组装说明书》.
+ * Machined groups retain their exact `group_index`; pure-cut profiles continue sequentially.
+ */
+export function buildUnifiedPartIndex(model, compileResult, profileNameOverrides = {}) {
+  const profiles = model?.profiles || [];
+  const profilesById = new Map(profiles.map((p) => [String(p.id), p]));
+  const overrides = profileNameOverrides && typeof profileNameOverrides === 'object' ? profileNameOverrides : {};
+  const parts = [];
+  const byProfileId = new Map();
+  const coveredIds = new Set();
+  let maxNo = 0;
+
+  // 1. Machined parts keep exact group_index from 《开料加工单》
+  for (const grp of compileResult?.machining_groups || []) {
+    const partNo = Number(grp.group_index);
+    if (partNo > maxNo) maxNo = partNo;
+    const pids = Array.isArray(grp.profile_ids) && grp.profile_ids.length
+      ? grp.profile_ids.map(String)
+      : (grp.sample_profile_id ? [String(grp.sample_profile_id)] : []);
+    const info = {
+      part_no: partNo,
+      profile_type: grp.profile_type,
+      display_spec: getProfileDisplaySpec(grp, overrides),
+      section_w: Number(grp.section_w || 0),
+      section_h: Number(grp.section_h || 0),
+      length_mm: Number(grp.length_mm || 0),
+      total_qty: pids.length || Number(grp.per_set_qty || 1),
+      machining_summary: summarizeMachiningForManual(grp.end_features, grp.side_features),
+      profile_ids: pids,
+    };
+    parts.push(info);
+    for (const pid of pids) {
+      coveredIds.add(pid);
+      byProfileId.set(pid, info);
+    }
+  }
+
+  // 2. Unmachined (pure-cut) profiles numbered consecutively after machined groups
+  const plainGroups = new Map();
+  for (const p of profiles) {
+    const pid = String(p.id);
+    if (coveredIds.has(pid)) continue;
+    const lenR = round2(Number(p.length_mm || 0));
+    const key = `${p.profile_type}|${round2(p.section_w)}|${round2(p.section_h)}|${lenR}`;
+    if (!plainGroups.has(key)) {
+      plainGroups.set(key, {
+        profile_type: p.profile_type,
+        section_w: Number(p.section_w || 0),
+        section_h: Number(p.section_h || 0),
+        length_mm: lenR,
+        profile_ids: [],
+      });
+    }
+    plainGroups.get(key).profile_ids.push(pid);
+  }
+
+  const sortedPlain = Array.from(plainGroups.values()).sort(
+    (a, b) => a.length_mm - b.length_mm || a.profile_type.localeCompare(b.profile_type)
+  );
+  let nextNo = maxNo + 1;
+  for (const pg of sortedPlain) {
+    const info = {
+      part_no: nextNo++,
+      profile_type: pg.profile_type,
+      display_spec: getProfileDisplaySpec(pg, overrides),
+      section_w: pg.section_w,
+      section_h: pg.section_h,
+      length_mm: pg.length_mm,
+      total_qty: pg.profile_ids.length,
+      machining_summary: '纯下料',
+      profile_ids: pg.profile_ids,
+    };
+    parts.push(info);
+    for (const pid of pg.profile_ids) {
+      byProfileId.set(pid, info);
+    }
+  }
+
+  parts.sort((a, b) => a.part_no - b.part_no);
+  return { parts, byProfileId };
 }

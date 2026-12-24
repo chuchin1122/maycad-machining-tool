@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-alpha.3</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.1</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -52,6 +52,7 @@
         <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
         <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
         <button id="btnPreviewMode" class="btn mode-btn">组装预演</button>
+        <button id="btnManualModal" class="btn mode-btn">组装说明书</button>
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
@@ -69,7 +70,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.0.0-alpha.3</span>
+        <span class="badge mobile-badge">v2.0.0-beta.1</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -194,6 +195,22 @@
     </div>
   </div>
 
+  <!-- Assembly Manual Preview Modal -->
+  <div id="manualModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sheet">
+      <div class="modal-header">
+        <span>极简《铝型材框架组装说明书》预览</span>
+        <div class="toolbar-group">
+          <button id="btnRefreshManual" class="btn" type="button">刷新视图</button>
+          <button id="btnExportManualPng" class="btn" type="button">导出高清 PNG</button>
+          <button id="btnPrintManual" class="btn btn-primary" type="button">打印 / 导出 PDF</button>
+          <button id="btnCloseManual" class="btn-link" type="button">关闭</button>
+        </div>
+      </div>
+      <div id="manualPreviewHost" class="sheet-preview-host manual-preview-host"></div>
+    </div>
+  </div>
+
   <!-- Assembly Diagram Preview Modal -->
   <div id="assemblyPreviewModal" class="modal-backdrop hidden">
     <div class="modal-card modal-sheet">
@@ -240,6 +257,7 @@
           <button id="mBtnSheetModal" class="sheet-action-btn sheet-action-primary" type="button">开料加工单</button>
           <button id="mBtnAssemblyMode" class="sheet-action-btn" type="button">尺寸标识图</button>
           <button id="mBtnPreviewMode" class="sheet-action-btn" type="button">组装预演</button>
+          <button id="mBtnManualModal" class="sheet-action-btn" type="button">组装说明书</button>
           <button id="mBtnBomModal" class="sheet-action-btn" type="button">订单与配件</button>
         </div>
       </div>
@@ -258,6 +276,7 @@
           <button id="mQuickSheet" class="sheet-list-btn sheet-action-primary" type="button">开料加工单</button>
           <button id="mQuickAssembly" class="sheet-list-btn" type="button">尺寸标识图</button>
           <button id="mQuickPreview" class="sheet-list-btn" type="button">组装预演</button>
+          <button id="mQuickManual" class="sheet-list-btn" type="button">组装说明书</button>
           <button id="mQuickBom" class="sheet-list-btn" type="button">订单与配件</button>
         </div>
       </div>

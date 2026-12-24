@@ -1422,6 +1422,25 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   }
 }
 
+.manual-preview-host {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+.manual-preview-host svg {
+  background: #ffffff;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  max-width: 100%;
+  height: auto;
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .manual-preview-host { padding: 8px; gap: 10px; }
+  .manual-preview-host svg { width: 100%; height: auto; }
+}
+
 @media print {
   html, body {
     margin: 0 !important;

@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
 import { buildSheetSvgPages, exportSvgStringToPng } from './sheet_renderer.js';
+import { buildManualSvgPages, exportManualPagesToPng } from './manual_renderer.js';
 import { PROJECT_SCHEMA_VERSION } from './core/constants.js';
 import { RULES_CONFIG, BOM_EXTRAS_DEFAULT } from './core/rules.js';
 import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
-import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec } from './core/compiler.js';
+import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec, buildUnifiedPartIndex } from './core/compiler.js';
 import { buildAssemblyPlan } from './core/assembly_engine.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
 
@@ -51,6 +52,13 @@ const btnPrintSheet = document.getElementById('btnPrintSheet');
 const printMountEl = document.getElementById('printMount');
 const btnAssemblyMode = document.getElementById('btnAssemblyMode');
 const btnPreviewMode = document.getElementById('btnPreviewMode');
+const btnManualModal = document.getElementById('btnManualModal');
+const manualModalEl = document.getElementById('manualModal');
+const manualPreviewHostEl = document.getElementById('manualPreviewHost');
+const btnRefreshManual = document.getElementById('btnRefreshManual');
+const btnExportManualPng = document.getElementById('btnExportManualPng');
+const btnPrintManual = document.getElementById('btnPrintManual');
+const btnCloseManual = document.getElementById('btnCloseManual');
 const previewBarEl = document.getElementById('previewBar');
 const btnStepPrev = document.getElementById('btnStepPrev');
 const btnStepPlay = document.getElementById('btnStepPlay');
@@ -101,10 +109,12 @@ const mBtnRedo = document.getElementById('mBtnRedo');
 const mBtnSheetModal = document.getElementById('mBtnSheetModal');
 const mBtnAssemblyMode = document.getElementById('mBtnAssemblyMode');
 const mBtnPreviewMode = document.getElementById('mBtnPreviewMode');
+const mBtnManualModal = document.getElementById('mBtnManualModal');
 const mBtnBomModal = document.getElementById('mBtnBomModal');
 const mQuickSheet = document.getElementById('mQuickSheet');
 const mQuickAssembly = document.getElementById('mQuickAssembly');
 const mQuickPreview = document.getElementById('mQuickPreview');
+const mQuickManual = document.getElementById('mQuickManual');
 const mQuickBom = document.getElementById('mQuickBom');
 
 // Three.js scene (Y-up, mm)
@@ -196,7 +206,8 @@ let orderMeta = defaultOrderMeta();
 let derivedOverrides = {}; // { key: { name?, spec?, spare_qty? } }
 let spareOverrides = {};
 let customItems = []; // [{ id, name, spec, unit, per_set_qty, multiply_by_sets, spare_qty }]
-let assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
+let assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
+let lastManualPages = [];
 let assemblyPlan = null;
 let previewMode = false;
 let previewStepIdx = 0;
@@ -2734,8 +2745,9 @@ async function importProjectFromFile(file) {
             : 'auto',
           profile_step_map: project.assembly_overrides.profile_step_map || {},
           step_titles: project.assembly_overrides.step_titles || {},
+          step_cameras: project.assembly_overrides.step_cameras || {},
         }
-      : { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
+      : { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
     derivedOverrides = project.bom_extras?.derived_overrides || {};
     spareOverrides = project.bom_extras?.spare_overrides || {};
     const importedList = project.bom_extras?.custom_items?.length
@@ -3805,8 +3817,14 @@ function renderPreviewInspector() {
       const notesHtml = (st.constraint_notes || []).length
         ? `<div class="step-note">⚠ ${st.constraint_notes.slice(0, 2).join('；')}</div>`
         : '';
+      const lockedCam = assemblyOverrides?.step_cameras?.[st.id];
       const profListHtml = isCur
-        ? `<div class="step-profile-list">${st.profile_ids
+        ? `<div class="step-cam-row" style="margin-top:6px">
+            <button type="button" class="step-mini-btn${lockedCam ? ' active' : ''}" data-lock-cam="${st.id}" style="width:100%;padding:4px 8px">
+              ${lockedCam ? '已锁定说明书视角 · 点击重置' : '设为本步说明书视角'}
+            </button>
+          </div>
+          <div class="step-profile-list">${st.profile_ids
             .map((pid) => {
               const p = getProfileById(pid);
               const lenStr = p ? `${Math.round(p.length_mm)}mm` : '';
@@ -3925,14 +3943,254 @@ function renderPreviewInspector() {
       const targetOneBased = previewStepIdx + 1 + dir;
       if (targetOneBased < 1 || targetOneBased > assemblyPlan.steps.length) return;
       pushHistory();
-      assemblyOverrides = assemblyOverrides || { profile_step_map: {}, step_titles: {} };
+      assemblyOverrides = assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
       assemblyOverrides.profile_step_map = assemblyOverrides.profile_step_map || {};
       assemblyOverrides.profile_step_map[pid] = targetOneBased;
       recomputeAssemblyPlan(true);
       gotoPreviewStep(Math.max(0, Math.min(assemblyPlan.steps.length - 1, targetOneBased - 1)));
     });
   });
+
+  inspectorBodyEl.querySelectorAll('[data-lock-cam]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const stepId = btn.dataset.lockCam;
+      pushHistory();
+      assemblyOverrides = assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
+      assemblyOverrides.step_cameras = assemblyOverrides.step_cameras || {};
+      if (assemblyOverrides.step_cameras[stepId]) {
+        delete assemblyOverrides.step_cameras[stepId];
+        showToast('已重置为自动说明书视角');
+      } else {
+        assemblyOverrides.step_cameras[stepId] = {
+          pos: [camera.position.x, camera.position.y, camera.position.z],
+          target: [controls.target.x, controls.target.y, controls.target.z],
+        };
+        showToast('已锁定当前视角为本步说明书配图视角');
+      }
+      renderPreviewInspector();
+    });
+  });
 }
+
+// ============================================================================
+// v2.0 Phase 2: Minimalist Aluminum Frame Assembly Manual (SVG + 3D Snapshots)
+// ============================================================================
+function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam = null) {
+  const prevBg = scene.background;
+  const prevJointsVis = jointsGroup.visible;
+  const prevAnnVis = annotationsGroup.visible;
+  const prevMarkerVis = markerGroup.visible;
+  const prevGridVis = groundAxesGroup.visible;
+  const prevAxesVis = axesHelper.visible;
+  const prevXray = xrayEnabled;
+  const prevSize = new THREE.Vector2();
+  renderer.getSize(prevSize);
+  const prevPixelRatio = renderer.getPixelRatio();
+  const prevMeshStates = profileMeshes.map((m) => ({
+    m,
+    vis: m.visible,
+    matVis: m.material.visible,
+    color: m.material.color.getHex(),
+    trans: m.material.transparent,
+    op: m.material.opacity,
+    dw: m.material.depthWrite,
+    children: m.children.map((ch) => ({
+      ch,
+      vis: ch.visible,
+      color: ch.material?.color ? ch.material.color.getHex() : null,
+      op: ch.material?.opacity ?? null,
+    })),
+  }));
+
+  try {
+    jointsGroup.visible = false;
+    annotationsGroup.visible = false;
+    markerGroup.visible = false;
+    groundAxesGroup.visible = false;
+    axesHelper.visible = false;
+    scene.background = new THREE.Color(0xffffff);
+
+    const curSet = new Set(step.profile_ids);
+    const doneSet = new Set();
+    for (let i = 0; i < stepIdx; i++) {
+      for (const pid of allSteps[i].profile_ids) doneSet.add(pid);
+    }
+
+    const box = new THREE.Box3();
+    for (const m of profileMeshes) {
+      const pid = m.userData.id;
+      const isCur = curSet.has(pid);
+      const isDone = doneSet.has(pid);
+      if (isCur || isDone) {
+        m.visible = true;
+        m.material.visible = true;
+        m.material.transparent = false;
+        m.material.opacity = 1.0;
+        m.material.depthWrite = true;
+        m.material.color.setHex(isCur ? 0x2563eb : 0xcbd5e1);
+        m.children.forEach((ch) => {
+          if (ch.userData?.isSlotStrips) {
+            ch.visible = false; // Crisp clean IKEA-style flat shading
+          } else if (ch.material) {
+            ch.visible = true;
+            ch.material.color.setHex(isCur ? 0x1e3a8a : 0x475569);
+            ch.material.opacity = 1.0;
+          }
+        });
+        const p = m.userData.data;
+        box.expandByPoint(new THREE.Vector3(...p.start_xyz));
+        box.expandByPoint(new THREE.Vector3(...p.end_xyz));
+      } else {
+        m.visible = false;
+      }
+    }
+
+    const snapW = 720;
+    const snapH = 620;
+    renderer.setPixelRatio(1);
+    renderer.setSize(snapW, snapH, false);
+
+    const snapCam = new THREE.PerspectiveCamera(40, snapW / snapH, 10, 50000);
+    if (lockedCam && Array.isArray(lockedCam.pos) && Array.isArray(lockedCam.target)) {
+      snapCam.position.set(...lockedCam.pos);
+      snapCam.lookAt(...lockedCam.target);
+    } else {
+      const center = new THREE.Vector3();
+      const size = new THREE.Vector3();
+      box.getCenter(center);
+      box.getSize(size);
+      const maxDim = Math.max(size.x, size.y, size.z, 250);
+      const dist = (maxDim / (2 * Math.tan(THREE.MathUtils.degToRad(snapCam.fov) / 2))) * 1.48;
+      // Pick subtle side-angle offset per step for visual clarity
+      const dir = new THREE.Vector3(0.92, 0.56, 1.12).normalize();
+      snapCam.position.copy(center).addScaledVector(dir, dist);
+      snapCam.lookAt(center);
+    }
+    snapCam.updateProjectionMatrix();
+    snapCam.updateMatrixWorld(true);
+
+    renderer.render(scene, snapCam);
+    const dataUrl = renderer.domElement.toDataURL('image/png');
+
+    // Project midpoint of each newly added profile into normalized [0, 1] image coords
+    const callouts = [];
+    for (const pid of step.profile_ids) {
+      const p = getProfileById(pid);
+      const info = partIndex?.byProfileId?.get(String(pid));
+      if (!p || !info) continue;
+      const mid = new THREE.Vector3(
+        (p.start_xyz[0] + p.end_xyz[0]) / 2,
+        (p.start_xyz[1] + p.end_xyz[1]) / 2,
+        (p.start_xyz[2] + p.end_xyz[2]) / 2
+      );
+      mid.project(snapCam);
+      callouts.push({
+        part_no: info.part_no,
+        nx: (mid.x + 1) * 0.5,
+        ny: (1 - mid.y) * 0.5,
+      });
+    }
+
+    return { dataUrl, callouts };
+  } finally {
+    scene.background = prevBg;
+    jointsGroup.visible = prevJointsVis;
+    annotationsGroup.visible = prevAnnVis;
+    markerGroup.visible = prevMarkerVis;
+    groundAxesGroup.visible = prevGridVis;
+    axesHelper.visible = prevAxesVis;
+    xrayEnabled = prevXray;
+    for (const st of prevMeshStates) {
+      st.m.visible = st.vis;
+      st.m.material.visible = st.matVis;
+      st.m.material.color.setHex(st.color);
+      st.m.material.transparent = st.trans;
+      st.m.material.opacity = st.op;
+      st.m.material.depthWrite = st.dw;
+      for (const ch of st.children) {
+        ch.ch.visible = ch.vis;
+        if (ch.color !== null && ch.ch.material?.color) ch.ch.material.color.setHex(ch.color);
+        if (ch.op !== null && ch.ch.material) ch.ch.material.opacity = ch.op;
+      }
+    }
+    renderer.setPixelRatio(prevPixelRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    renderer.render(scene, camera);
+  }
+}
+
+function renderManualPreview() {
+  if (!currentPayload || !compileResult) return;
+  recomputeAssemblyPlan(true);
+  const partIndex = buildUnifiedPartIndex(
+    currentPayload.model,
+    compileResult,
+    orderMeta?.profile_name_overrides || {}
+  );
+  const overviewImgUrl = captureCleanFrameSnapshot();
+  const stepSnapshots = {};
+  const steps = assemblyPlan?.steps || [];
+  steps.forEach((st, idx) => {
+    const locked = assemblyOverrides?.step_cameras?.[st.id] || null;
+    stepSnapshots[st.id] = captureManualStepSnapshot(st, steps, idx, partIndex, locked);
+  });
+
+  lastManualPages = buildManualSvgPages({
+    boundsMm: currentPayload.summary?.bounds_mm,
+    assemblyPlan,
+    partIndex,
+    overviewImgUrl,
+    stepSnapshots,
+  });
+  if (manualPreviewHostEl) {
+    manualPreviewHostEl.innerHTML = lastManualPages.join('');
+  }
+}
+
+function openManualModal() {
+  if (!currentPayload) return;
+  renderManualPreview();
+  manualModalEl?.classList.remove('hidden');
+}
+
+if (btnManualModal) btnManualModal.addEventListener('click', openManualModal);
+if (mBtnManualModal) mBtnManualModal.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); openManualModal(); });
+if (mQuickManual) mQuickManual.addEventListener('click', () => { closeSheet(mobileExportSheetEl); openManualModal(); });
+if (btnCloseManual) btnCloseManual.addEventListener('click', () => manualModalEl?.classList.add('hidden'));
+if (btnRefreshManual) btnRefreshManual.addEventListener('click', () => {
+  renderManualPreview();
+  showToast('已刷新说明书视图');
+});
+if (btnExportManualPng) {
+  btnExportManualPng.addEventListener('click', async () => {
+    if (!lastManualPages.length) return;
+    const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.scene$/i, '');
+    try {
+      await exportManualPagesToPng(lastManualPages, `${baseName}_组装说明书`, 2.0);
+      showToast(`已导出 ${lastManualPages.length} 页高清 PNG`);
+    } catch (err) {
+      alert(`导出 PNG 失败: ${err.message}`);
+    }
+  });
+}
+if (btnPrintManual) {
+  btnPrintManual.addEventListener('click', () => {
+    if (!lastManualPages.length || !printMountEl) return;
+    printMountEl.innerHTML = lastManualPages.join('');
+    setTimeout(() => window.print(), 60);
+  });
+}
+if (manualModalEl) {
+  manualModalEl.addEventListener('click', (e) => {
+    if (e.target === manualModalEl) manualModalEl.classList.add('hidden');
+  });
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && manualModalEl && !manualModalEl.classList.contains('hidden')) {
+    manualModalEl.classList.add('hidden');
+  }
+});
 
 if (btnPreviewMode) btnPreviewMode.addEventListener('click', togglePreviewMode);
 if (mBtnPreviewMode) mBtnPreviewMode.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); togglePreviewMode(); });
