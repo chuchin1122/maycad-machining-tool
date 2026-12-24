@@ -4,9 +4,9 @@
  * Zero external CDNs, works 100% offline.
  */
 
-// Optional public origin override for QR links when previewing on localhost / 127.0.0.1.
-// Example: 'https://your-site.pages.dev' (leave empty to auto-use window.location.origin).
-export const PUBLIC_GUIDE_ORIGIN = '';
+// Public production origin used for QR links when previewing on localhost / 127.0.0.1 / file:.
+// Matches Cloudflare Pages deployment root (where `frontend/` is served at `/`).
+export const PUBLIC_GUIDE_ORIGIN = 'https://maycad-machining-tool.pages.dev';
 
 export const GUIDE_PROCESS_ORDER = ['A', 'B', 'C1', 'C2'];
 
@@ -22,9 +22,9 @@ export const GUIDE_PROCESS_META = {
     border: '#b45309',
     textColor: '#92400e',
     steps: [
-      '确认外侧型材已加工沉头通孔，被接件端面已攻丝。',
-      '将长螺丝从外侧通孔穿入，穿过中心腔体对准端面螺孔。',
-      '用内六角扳手顺时针拧紧至沉头平齐。',
+      '确认母材外侧已加工沉头通孔，被接件端面中心孔已攻丝。',
+      '将长螺丝从母材外侧通孔穿入，贯穿腔体对准被接件端面螺孔。',
+      '用内六角扳手顺时针拧紧锁固，确保接头贴合无间隙。',
     ],
   },
   B: {
@@ -38,9 +38,9 @@ export const GUIDE_PROCESS_META = {
     border: '#047857',
     textColor: '#065f46',
     steps: [
-      '弹性扣件先卡入被接件对应位置的 T 型槽内。',
-      '短螺丝从外侧工艺通孔穿入，对准弹性扣件螺孔。',
-      '用内六角扳手拉紧锁死，确认接头贴合无间隙。',
+      '将弹性扣件从接缝内侧 T 型槽口卡入定位（无需从端头滑入）。',
+      '将短螺丝从母材背面工艺通孔穿入，穿过腔体对准内侧弹性扣件。',
+      '用内六角扳手拉紧锁死，确认两根型材贴合无间隙。',
     ],
   },
   C1: {
@@ -54,9 +54,9 @@ export const GUIDE_PROCESS_META = {
     border: '#4338ca',
     textColor: '#3730a3',
     steps: [
-      '滑块螺母由母材端头入槽，移至接缝处。',
-      '型材落位后，口哨本体沿槽滑入单侧口哨孔内。',
-      '沿开孔型材槽口伸入扳手，拧紧锁紧螺丝。',
+      '滑块螺母由母材端头滑入 T 型槽并移至接缝处，被接型材落位。',
+      '将锁紧螺丝虚拧在口哨本体上，连同本体落入槽口并横向单侧滑入口哨孔。',
+      '沿开孔型材轴向槽口伸入内六角扳手，向下拧紧锁紧螺丝。',
     ],
   },
   C2: {
@@ -70,42 +70,46 @@ export const GUIDE_PROCESS_META = {
     border: '#be123c',
     textColor: '#9f1239',
     steps: [
-      '2 颗滑块螺母由母材端头入槽，分置接缝两侧。',
-      '型材落位后，两个口哨本体沿槽对向滑入两侧口哨孔。',
-      '沿两侧槽口依次拧紧锁紧螺丝，完成双向锁固。',
+      '将 2 颗滑块螺母由母材端头滑入 T 型槽，分别移至接缝两侧；被接型材落位。',
+      '将 2 个口哨本体分别从两侧落入槽口，对向横向滑入两侧口哨孔内。',
+      '从上方沿两侧轴向槽口分别放入锁紧螺丝，依次向下拧紧锁固。',
     ],
   },
 };
 
+function normalizeGuideBaseUrl(rawUrl) {
+  return String(rawUrl || '').replace(/([^:]\/)\/+/g, '$1').replace(/\/+$/, '');
+}
+
 export function resolveGuideBaseInfo() {
+  const pubOrigin = PUBLIC_GUIDE_ORIGIN.replace(/\/+$/, '');
   if (typeof window === 'undefined') {
-    const origin = (PUBLIC_GUIDE_ORIGIN || 'https://example.invalid').replace(/\/+$/, '');
     return {
-      guideBaseUrl: `${origin}/guide.html`,
-      isLocalPreview: !PUBLIC_GUIDE_ORIGIN,
+      guideBaseUrl: normalizeGuideBaseUrl(`${pubOrigin || 'https://example.invalid'}/guide.html`),
+      isLocalPreview: !pubOrigin,
     };
   }
   const loc = window.location;
   const host = String(loc.hostname || '').toLowerCase();
   const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '' || loc.protocol === 'file:';
-  const basePath = loc.pathname.replace(/\/[^/]*$/, '/');
-  if (isLocal && PUBLIC_GUIDE_ORIGIN) {
-    const origin = PUBLIC_GUIDE_ORIGIN.replace(/\/+$/, '');
+  if (isLocal && pubOrigin) {
+    // Always point QR codes to the production root URL (avoids /frontend/ mismatch on Live Server)
     return {
-      guideBaseUrl: `${origin}${basePath}guide.html`,
+      guideBaseUrl: normalizeGuideBaseUrl(`${pubOrigin}/guide.html`),
       isLocalPreview: false,
     };
   }
-  const origin = loc.origin && loc.origin !== 'null' ? loc.origin : '';
+  const basePath = loc.pathname.replace(/\/[^/]*$/, '/');
+  const origin = loc.origin && loc.origin !== 'null' ? loc.origin.replace(/\/+$/, '') : '';
   return {
-    guideBaseUrl: `${origin}${basePath}guide.html`,
+    guideBaseUrl: normalizeGuideBaseUrl(`${origin}${basePath}guide.html`),
     isLocalPreview: isLocal,
   };
 }
 
 export function buildGuideUrl(code, guideBaseUrl = null) {
   const safeCode = GUIDE_PROCESS_META[code] ? code : 'A';
-  const base = guideBaseUrl || resolveGuideBaseInfo().guideBaseUrl;
+  const base = normalizeGuideBaseUrl(guideBaseUrl || resolveGuideBaseInfo().guideBaseUrl);
   return `${base}?v=${encodeURIComponent(safeCode)}`;
 }
 

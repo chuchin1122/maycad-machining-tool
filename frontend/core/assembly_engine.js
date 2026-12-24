@@ -677,13 +677,17 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
       const relSlot = sub(j.contact_point_xyz, srcP.start_xyz);
 
       // Rule 2a: Whistle connector body lateral slide-in clearance along dst T-slot (whistle_slide_clearance)
+      // Verified against whistle-single.mp4 & whistle-double.mp4: reserve lateral space outside src's actual
+      // opened face (distToSrcFace + max(25, base * 0.85)) so the whistle body (+ pre-threaded screw in C1)
+      // can drop into dst's T-slot and slide horizontally into the whistle hole without collision.
+      const slideOutClearance = Math.max(25, base * 0.85);
       const slidePlanePt = add(j.contact_point_xyz, scale(awayDir, Math.min(base * 0.3, srcP.length_mm * 0.15)));
       for (const { normal, halfDist } of activeFaces) {
         const align = dot(normal, dstP.axis_y);
         const slideDir = align >= 0 ? dstP.axis_y : scale(dstP.axis_y, -1);
         const distToSrcFace = Math.max(1.0, halfDist - dot(relSlot, normal));
         const sp0 = add(slidePlanePt, scale(slideDir, distToSrcFace + 1.0));
-        const sp1 = add(slidePlanePt, scale(slideDir, Math.max(distToSrcFace + 1.0, slideLen)));
+        const sp1 = add(slidePlanePt, scale(slideDir, Math.max(distToSrcFace + slideOutClearance, slideLen)));
         for (const other of profiles) {
           const oid = String(other.id);
           if (exclude.has(oid)) continue;
