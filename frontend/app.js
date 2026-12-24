@@ -4316,6 +4316,7 @@ function animate(nowMs = performance.now()) {
   renderer.render(scene, camera);
   if (previewMode && previewAnimMode === 'recording') {
     captureVideoFrame();
+    renderPreviewCalloutOverlay(nowMs);
   } else if (previewMode) {
     renderPreviewCalloutOverlay(nowMs);
   }
@@ -5008,15 +5009,44 @@ function captureVideoFrame() {
   if (!previewRecordCtx || !previewRecordCanvas) return;
   const w = previewRecordCanvas.width;
   const h = previewRecordCanvas.height;
-  previewRecordCtx.fillStyle = '#edf1f6';
-  previewRecordCtx.fillRect(0, 0, w, h);
-  previewRecordCtx.drawImage(renderer.domElement, 0, 0, w, h);
-  const blockedRects = drawVideoHudOverlay(previewRecordCtx, w, h);
-  drawPreviewCalloutsOnCtx(previewRecordCtx, w, h, previewCalloutAlpha, {
-    dpr: 1,
-    isVideo: true,
-    blockedRects,
-  });
+
+  // Save real live viewport state, render exact 1280x720 off-screen frame,
+  // and immediately restore live viewport state in the exact same synchronous tick
+  // so the browser screen never displays a stretched frame or flickers.
+  const prevSize = new THREE.Vector2();
+  renderer.getSize(prevSize);
+  const prevPixelRatio = renderer.getPixelRatio();
+  const prevAspect = camera.aspect;
+  const prevGroundVis = groundAxesGroup.visible;
+  const prevBg = scene.background;
+
+  try {
+    renderer.setPixelRatio(1);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    groundAxesGroup.visible = false;
+    scene.background = new THREE.Color(0xedf1f6);
+    renderer.render(scene, camera);
+
+    previewRecordCtx.fillStyle = '#edf1f6';
+    previewRecordCtx.fillRect(0, 0, w, h);
+    previewRecordCtx.drawImage(renderer.domElement, 0, 0, w, h);
+    const blockedRects = drawVideoHudOverlay(previewRecordCtx, w, h);
+    drawPreviewCalloutsOnCtx(previewRecordCtx, w, h, previewCalloutAlpha, {
+      dpr: 1,
+      isVideo: true,
+      blockedRects,
+    });
+  } finally {
+    renderer.setPixelRatio(prevPixelRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    camera.aspect = prevAspect;
+    camera.updateProjectionMatrix();
+    groundAxesGroup.visible = prevGroundVis;
+    scene.background = prevBg;
+    renderer.render(scene, camera);
+  }
 }
 
 function cleanupVideoRecordingState() {
@@ -5052,6 +5082,12 @@ function cleanupVideoRecordingState() {
   if (btnStepReplay) btnStepReplay.disabled = false;
   if (btnStepPrev) btnStepPrev.disabled = previewStepIdx <= 0;
   if (btnStepNext) btnStepNext.disabled = !assemblyPlan || previewStepIdx >= assemblyPlan.steps.length - 1;
+  if (previewMode) {
+    previewCalloutAlpha = 1;
+    previewCalloutFadeStartMs = 0;
+    renderer.render(scene, camera);
+    renderPreviewCalloutOverlay();
+  }
 }
 
 function finishVideoRecording(cancelled = false) {
@@ -5124,12 +5160,11 @@ function startVideoRecording() {
     return;
   }
 
-  renderer.setPixelRatio(1);
-  renderer.setSize(recW, recH, false);
-  camera.aspect = recW / recH;
-  camera.updateProjectionMatrix();
-  groundAxesGroup.visible = false;
-  scene.background = new THREE.Color(0xedf1f6);
+  // Immediately clear live 2D callout overlay so previous-step badges never linger
+  if (assemblyLabelCanvas) {
+    const cctx = assemblyLabelCanvas.getContext('2d');
+    cctx?.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+  }
 
   previewRecordStream = previewRecordCanvas.captureStream(30);
   let recorder;
@@ -5184,8 +5219,8 @@ function startVideoRecording() {
   enterStepForAnim(0, performance.now(), { instantCamera: true });
   previewCalloutAlpha = 0;
   applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
-  renderer.render(scene, camera);
   captureVideoFrame();
+  renderPreviewCalloutOverlay();
   previewAnimStartMs = performance.now();
   recorder.start(100);
 }
