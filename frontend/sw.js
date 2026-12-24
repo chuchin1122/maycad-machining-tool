@@ -21,6 +21,7 @@ const PRECACHE_ASSETS = [
   './core/compiler.js',
   './core/assembly_engine.js',
   './core/assembly_animator.js',
+  './core/gif_encoder.js',
   './core/dimension_bounds.js',
   './core/project_bundle.js',
   './core/guide_catalog.js',

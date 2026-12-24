@@ -18,6 +18,7 @@ import {
   computeCalloutFadeAlpha,
   computeExplodedOffsets,
 } from './core/assembly_animator.js';
+import { encodeGif89a } from './core/gif_encoder.js';
 import { computeDimensionBounds, formatDimensionValue } from './core/dimension_bounds.js';
 import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
 import {
@@ -123,6 +124,7 @@ const btnExportAnimVideo = document.getElementById('btnExportAnimVideo');
 const previewExplodeSliderEl = document.getElementById('previewExplodeSlider');
 const previewExplodeValueEl = document.getElementById('previewExplodeValue');
 const btnExportExplodedPng = document.getElementById('btnExportExplodedPng');
+const btnExportExplodedGif = document.getElementById('btnExportExplodedGif');
 const previewStepsPaneEl = document.getElementById('previewStepsPane');
 const previewExplodePaneEl = document.getElementById('previewExplodePane');
 const previewStepLabelEl = document.getElementById('previewStepLabel');
@@ -290,6 +292,8 @@ let previewCalloutAlpha = 1;
 let previewCalloutFadeStartMs = 0;
 let previewSubMode = 'steps'; // 'steps' | 'explode'
 let previewExplodeFactor = 0; // 0..1
+let previewGifExporting = false;
+let previewGifCancelRequested = false;
 let previewCamAnim = null;
 let previewActiveRecorder = null;
 let previewRecordCancelRequested = false;
@@ -4800,13 +4804,14 @@ function syncExplodeControlsUi() {
   const pct = Math.round(previewExplodeFactor * 100);
   if (previewExplodeSliderEl) previewExplodeSliderEl.value = String(pct);
   if (previewExplodeValueEl) previewExplodeValueEl.textContent = `${pct}%`;
-  const rec = previewAnimMode === 'recording';
-  if (previewExplodeSliderEl) previewExplodeSliderEl.disabled = rec;
-  if (previewExplodeValueEl) previewExplodeValueEl.disabled = rec;
-  if (btnExportExplodedPng) btnExportExplodedPng.disabled = rec;
+  const busy = previewAnimMode === 'recording' || previewGifExporting;
+  if (previewExplodeSliderEl) previewExplodeSliderEl.disabled = busy;
+  if (previewExplodeValueEl) previewExplodeValueEl.disabled = busy;
+  if (btnExportExplodedPng) btnExportExplodedPng.disabled = busy;
+  if (btnExportExplodedGif) btnExportExplodedGif.disabled = previewAnimMode === 'recording';
   if (previewBarEl) {
     previewBarEl.querySelectorAll('[data-preview-submode]').forEach((b) => {
-      b.disabled = rec;
+      b.disabled = busy;
     });
   }
 }
@@ -4939,6 +4944,247 @@ function exportExplodedPng() {
     showToast(`已导出：${filename}（提示：拖动「爆炸」滑块可展开半成品分层）`, 3600);
   } else {
     showToast(`已导出高清爆炸图：${filename}`);
+  }
+}
+
+function easeInOutCubic(t) {
+  const c = Math.max(0, Math.min(1, t));
+  return c < 0.5 ? 4 * c * c * c : 1 - ((-2 * c + 2) ** 3) / 2;
+}
+
+function buildExplodeGifSchedule() {
+  const items = [];
+  // Hold at 0% (0.5s)
+  items.push({ factor: 0, delayCs: 50 });
+  // Expand 0% -> 60% (20 frames, ~1.2s)
+  for (let i = 1; i <= 20; i++) {
+    items.push({ factor: 0.6 * easeInOutCubic(i / 20), delayCs: 6 });
+  }
+  // Hold at 60% (0.6s)
+  items.push({ factor: 0.6, delayCs: 60 });
+  // Expand 60% -> 100% (14 frames, ~0.84s)
+  for (let i = 1; i <= 14; i++) {
+    items.push({ factor: 0.6 + 0.4 * easeInOutCubic(i / 14), delayCs: 6 });
+  }
+  // Hold at 100% (0.6s)
+  items.push({ factor: 1.0, delayCs: 60 });
+  // Collapse 100% -> 0% (22 frames, ~1.32s)
+  for (let i = 1; i <= 22; i++) {
+    items.push({ factor: 1.0 - easeInOutCubic(i / 22), delayCs: 6 });
+  }
+  return items;
+}
+
+function computeAntiClipExplodeCamera(offsetsFull, targetAspect) {
+  const profiles = currentPayload?.model?.profiles || [];
+  if (!profiles.length) {
+    return { position: camera.position.clone(), target: controls.target.clone() };
+  }
+  const viewDir = camera.position.clone().sub(controls.target);
+  const curDist = Math.max(1, viewDir.length());
+  viewDir.normalize();
+  const upRef = Math.abs(viewDir.y) > 0.96 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
+  const rightAxis = new THREE.Vector3().crossVectors(upRef, viewDir).normalize();
+  const upAxis = new THREE.Vector3().crossVectors(viewDir, rightAxis).normalize();
+
+  const pts = [];
+  const box = new THREE.Box3();
+  for (const p of profiles) {
+    const off = offsetsFull.get(String(p.id)) || [0, 0, 0];
+    const pad = Math.max(Number(p.section_w || 0), Number(p.section_h || 0)) * 0.5;
+    for (const end of [p.start_xyz, p.end_xyz]) {
+      const pt = new THREE.Vector3(end[0] + off[0], end[1] + off[1], end[2] + off[2]);
+      pts.push(pt);
+      box.expandByPoint(new THREE.Vector3(pt.x - pad, pt.y - pad, pt.z - pad));
+      box.expandByPoint(new THREE.Vector3(pt.x + pad, pt.y + pad, pt.z + pad));
+    }
+  }
+  const explodedCenter = box.getCenter(new THREE.Vector3());
+  const tanHalfY = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+  const tanHalfX = tanHalfY * Math.max(0.2, targetAspect);
+
+  let reqDist = 200;
+  const margin = 1.14;
+  for (const pt of pts) {
+    const rel = pt.clone().sub(explodedCenter);
+    const px = Math.abs(rel.dot(rightAxis)) * margin;
+    const py = Math.abs(rel.dot(upAxis)) * margin;
+    const pz = rel.dot(viewDir);
+    reqDist = Math.max(reqDist, pz + px / tanHalfX, pz + py / tanHalfY);
+  }
+  const finalDist = Math.max(curDist, reqDist);
+  return {
+    position: explodedCenter.clone().addScaledVector(viewDir, finalDist),
+    target: explodedCenter,
+  };
+}
+
+async function exportExplodedGif() {
+  if (!currentPayload || !previewMode || !assemblyPlan || previewAnimMode === 'recording') return;
+  if (previewGifExporting) {
+    previewGifCancelRequested = true;
+    return;
+  }
+
+  previewGifExporting = true;
+  previewGifCancelRequested = false;
+  syncExplodeControlsUi();
+  if (btnExportExplodedGif) {
+    btnExportExplodedGif.classList.add('recording');
+    btnExportExplodedGif.textContent = '生成 GIF 0%';
+  }
+
+  const savedFactor = previewExplodeFactor;
+  const savedCamPos = camera.position.clone();
+  const savedTarget = controls.target.clone();
+  const viewW = Math.max(1, viewportEl.clientWidth);
+  const viewH = Math.max(1, viewportEl.clientHeight);
+  const scale = Math.min(1, 640 / Math.max(viewW, viewH));
+  const gifW = Math.max(160, Math.round((viewW * scale) / 2) * 2);
+  const gifH = Math.max(120, Math.round((viewH * scale) / 2) * 2);
+  const targetAspect = gifW / gifH;
+
+  const offsetsFull = computeExplodedOffsets(
+    assemblyPlan,
+    currentPayload.model,
+    currentPayload.joints || [],
+    annotations,
+    1.0
+  );
+  const gifCam = computeAntiClipExplodeCamera(offsetsFull, targetAspect);
+  const schedule = buildExplodeGifSchedule();
+
+  const frameCanvas = document.createElement('canvas');
+  frameCanvas.width = gifW;
+  frameCanvas.height = gifH;
+  const frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true });
+  const frames = [];
+
+  try {
+    // Capture each frame cleanly with synchronous try/finally viewport restore (zero flicker/distortion)
+    for (let i = 0; i < schedule.length; i++) {
+      if (previewGifCancelRequested) break;
+      const item = schedule[i];
+      const offsets = computeExplodedOffsets(
+        assemblyPlan,
+        currentPayload.model,
+        currentPayload.joints || [],
+        annotations,
+        item.factor
+      );
+
+      const prevSize = new THREE.Vector2();
+      renderer.getSize(prevSize);
+      const prevPixelRatio = renderer.getPixelRatio();
+      const prevAspect = camera.aspect;
+      const prevBg = scene.background;
+      const prevGridVis = groundAxesGroup.visible;
+      const prevJointsVis = jointsGroup.visible;
+      const prevAnnVis = annotationsGroup.visible;
+      const prevMarkerVis = markerGroup.visible;
+      const prevPos = camera.position.clone();
+      const prevTgt = controls.target.clone();
+      const prevMatPos = profileMeshes.map((m) => [m.matrix.elements[12], m.matrix.elements[13], m.matrix.elements[14]]);
+
+      try {
+        for (const m of profileMeshes) {
+          const off = offsets.get(String(m.userData.id)) || [0, 0, 0];
+          applyMeshFlyOffset(m, off[0], off[1], off[2]);
+        }
+        groundAxesGroup.visible = false;
+        jointsGroup.visible = false;
+        annotationsGroup.visible = false;
+        markerGroup.visible = false;
+        scene.background = new THREE.Color(0xffffff);
+        renderer.setPixelRatio(1);
+        renderer.setSize(gifW, gifH, false);
+        camera.aspect = targetAspect;
+        camera.position.copy(gifCam.position);
+        controls.target.copy(gifCam.target);
+        camera.updateProjectionMatrix();
+        controls.update();
+        renderer.render(scene, camera);
+
+        frameCtx.fillStyle = '#ffffff';
+        frameCtx.fillRect(0, 0, gifW, gifH);
+        frameCtx.drawImage(renderer.domElement, 0, 0, gifW, gifH);
+        const imgData = frameCtx.getImageData(0, 0, gifW, gifH);
+        frames.push({ rgba: imgData.data.slice(), delayCs: item.delayCs });
+      } finally {
+        for (let mi = 0; mi < profileMeshes.length; mi++) {
+          const mp = prevMatPos[mi];
+          profileMeshes[mi].matrix.setPosition(mp[0], mp[1], mp[2]);
+          profileMeshes[mi].matrixWorldNeedsUpdate = true;
+        }
+        renderer.setPixelRatio(prevPixelRatio);
+        renderer.setSize(prevSize.x, prevSize.y, false);
+        camera.aspect = prevAspect;
+        camera.position.copy(prevPos);
+        controls.target.copy(prevTgt);
+        camera.updateProjectionMatrix();
+        controls.update();
+        scene.background = prevBg;
+        groundAxesGroup.visible = prevGridVis;
+        jointsGroup.visible = prevJointsVis;
+        annotationsGroup.visible = prevAnnVis;
+        markerGroup.visible = prevMarkerVis;
+        renderer.render(scene, camera);
+      }
+
+      if (btnExportExplodedGif) {
+        const pct = Math.round(((i + 1) / schedule.length) * 85);
+        btnExportExplodedGif.textContent = `生成 GIF ${pct}%`;
+      }
+      if (i % 2 === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+
+    if (previewGifCancelRequested) {
+      showToast('已取消生成爆炸 GIF');
+      return;
+    }
+
+    if (btnExportExplodedGif) btnExportExplodedGif.textContent = '编码 GIF 92%';
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const gifBytes = encodeGif89a(frames, gifW, gifH, { defaultDelayCs: 6, loop: 0 });
+    const blob = new Blob([gifBytes], { type: 'image/gif' });
+    const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.(scene|mctool)$/i, '');
+    const filename = `${baseName}_爆炸动画.gif`;
+    downloadBlob(blob, filename);
+    const kb = (gifBytes.length / 1024).toFixed(0);
+    showToast(`已导出爆炸动图：${filename}（${kb} KB）`, 3600);
+  } catch (err) {
+    showToast(`生成爆炸 GIF 失败: ${err.message}`, 4000);
+  } finally {
+    previewGifExporting = false;
+    previewGifCancelRequested = false;
+    if (btnExportExplodedGif) {
+      btnExportExplodedGif.classList.remove('recording');
+      btnExportExplodedGif.textContent = '导出 GIF';
+    }
+    camera.position.copy(savedCamPos);
+    controls.target.copy(savedTarget);
+    camera.updateProjectionMatrix();
+    controls.update();
+    if (previewMode) {
+      previewExplodeFactor = savedFactor;
+      const restoreOff = computeExplodedOffsets(
+        assemblyPlan,
+        currentPayload.model,
+        currentPayload.joints || [],
+        annotations,
+        savedFactor
+      );
+      for (const m of profileMeshes) {
+        const off = restoreOff.get(String(m.userData.id)) || [0, 0, 0];
+        applyMeshFlyOffset(m, off[0], off[1], off[2]);
+      }
+      updateProfileMaterials();
+      renderer.render(scene, camera);
+    }
+    syncExplodeControlsUi();
   }
 }
 
@@ -6254,6 +6500,11 @@ if (previewExplodeValueEl) {
 if (btnExportExplodedPng) {
   btnExportExplodedPng.addEventListener('click', () => {
     exportExplodedPng();
+  });
+}
+if (btnExportExplodedGif) {
+  btnExportExplodedGif.addEventListener('click', () => {
+    exportExplodedGif();
   });
 }
 if (previewBarEl) {

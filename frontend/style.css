@@ -924,6 +924,18 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   flex-shrink: 0;
 }
 .preview-explode-btn:hover { background: rgba(217, 119, 6, 0.34); }
+.preview-explode-gif-btn {
+  border-color: #2563eb;
+  color: #bfdbfe;
+  background: rgba(37, 99, 235, 0.2);
+  flex-shrink: 0;
+}
+.preview-explode-gif-btn:hover { background: rgba(37, 99, 235, 0.36); }
+.preview-explode-gif-btn.recording {
+  border-color: #dc2626;
+  color: #fecaca;
+  background: rgba(220, 38, 38, 0.28);
+}
 
 .axis-switch-row {
   display: flex;
