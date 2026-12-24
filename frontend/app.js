@@ -8,6 +8,7 @@ import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
 import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec, buildUnifiedPartIndex } from './core/compiler.js';
 import { buildAssemblyPlan } from './core/assembly_engine.js';
+import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
 
 // DOM elements
@@ -54,7 +55,17 @@ const btnAssemblyMode = document.getElementById('btnAssemblyMode');
 const btnPreviewMode = document.getElementById('btnPreviewMode');
 const btnManualModal = document.getElementById('btnManualModal');
 const manualModalEl = document.getElementById('manualModal');
+const manualQrNoticeEl = document.getElementById('manualQrNotice');
 const manualPreviewHostEl = document.getElementById('manualPreviewHost');
+const guideVideoModalEl = document.getElementById('guideVideoModal');
+const guideModalBadgeEl = document.getElementById('guideModalBadge');
+const guideModalTitleEl = document.getElementById('guideModalTitle');
+const guideModalVideoEl = document.getElementById('guideModalVideo');
+const guideModalMissingEl = document.getElementById('guideModalMissing');
+const guideModalMissingPathEl = document.getElementById('guideModalMissingPath');
+const guideModalStepsEl = document.getElementById('guideModalSteps');
+const guideModalTabsEl = document.getElementById('guideModalTabs');
+const btnCloseGuideVideo = document.getElementById('btnCloseGuideVideo');
 const btnRefreshManual = document.getElementById('btnRefreshManual');
 const btnExportManualPng = document.getElementById('btnExportManualPng');
 const btnPrintManual = document.getElementById('btnPrintManual');
@@ -3976,6 +3987,28 @@ function renderPreviewInspector() {
 // ============================================================================
 // v2.0 Phase 2: Minimalist Aluminum Frame Assembly Manual (SVG + 3D Snapshots)
 // ============================================================================
+function getJointGuideCode(jointObj) {
+  if (!jointObj) return null;
+  const ann = annotations?.[jointObj.joint_id];
+  const proc = ann?.process;
+  if (!proc) return null;
+  if (proc === 'countersunk_long_screw') return 'A';
+  if (proc === 'through_short_screw_fastener') return 'B';
+  if (proc === 'double_whistle_hole') {
+    const srcP = getProfileById(jointObj.src_profile_id);
+    const dstP = getProfileById(jointObj.dst_profile_id);
+    let count = 2;
+    if (ann.whistle_face_count !== undefined) {
+      count = Number(ann.whistle_face_count) === 2 ? 2 : 1;
+    } else if (srcP) {
+      const pair = ann.whistle_face_pair || getValidWhistleFacePair(srcP, dstP);
+      count = getDefaultWhistleFaceCount(srcP, pair);
+    }
+    return count === 2 ? 'C2' : 'C1';
+  }
+  return null;
+}
+
 function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam = null) {
   const prevBg = scene.background;
   const prevJointsVis = jointsGroup.visible;
@@ -4092,7 +4125,27 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
       });
     }
 
-    return { dataUrl, callouts };
+    // Project joint contact points for this step into rounded-square process badges [A]/[B]/[C1]/[C2]
+    // Deduplicating nearby same-process points to prevent visual clutter on multi-slot joints.
+    const processCallouts = [];
+    const jointById = new Map((currentPayload?.joints || []).map((x) => [x.joint_id, x]));
+    for (const jid of step.joint_ids || []) {
+      const jObj = jointById.get(jid);
+      const code = getJointGuideCode(jObj);
+      if (!jObj || !code || !Array.isArray(jObj.contact_point_xyz)) continue;
+      const pt = new THREE.Vector3(...jObj.contact_point_xyz);
+      pt.project(snapCam);
+      const nx = (pt.x + 1) * 0.5;
+      const ny = (1 - pt.y) * 0.5;
+      const isDup = processCallouts.some(
+        (pc) => pc.code === code && Math.hypot(pc.nx - nx, pc.ny - ny) < 0.045
+      );
+      if (!isDup) {
+        processCallouts.push({ code, nx, ny, joint_id: jid });
+      }
+    }
+
+    return { dataUrl, callouts, processCallouts };
   } finally {
     scene.background = prevBg;
     jointsGroup.visible = prevJointsVis;
@@ -4136,16 +4189,109 @@ function renderManualPreview() {
     stepSnapshots[st.id] = captureManualStepSnapshot(st, steps, idx, partIndex, locked);
   });
 
+  const usedCodeSet = new Set();
+  for (const jObj of currentPayload.joints || []) {
+    const code = getJointGuideCode(jObj);
+    if (code) usedCodeSet.add(code);
+  }
+  const usedProcessCodes = GUIDE_PROCESS_ORDER.filter((c) => usedCodeSet.has(c));
+  const { guideBaseUrl, isLocalPreview } = resolveGuideBaseInfo();
+
+  if (manualQrNoticeEl) {
+    manualQrNoticeEl.classList.toggle('hidden', !(isLocalPreview && usedProcessCodes.length > 0));
+  }
+
   lastManualPages = buildManualSvgPages({
     boundsMm: currentPayload.summary?.bounds_mm,
     assemblyPlan,
     partIndex,
     overviewImgUrl,
     stepSnapshots,
+    usedProcessCodes,
+    guideBaseUrl,
   });
   if (manualPreviewHostEl) {
     manualPreviewHostEl.innerHTML = lastManualPages.join('');
   }
+}
+
+function renderGuideVideoModal(code) {
+  const meta = GUIDE_PROCESS_META[code] || GUIDE_PROCESS_META.A;
+  if (guideModalBadgeEl) {
+    guideModalBadgeEl.textContent = meta.code;
+    guideModalBadgeEl.style.background = meta.color;
+  }
+  if (guideModalTitleEl) guideModalTitleEl.textContent = meta.title;
+  if (guideModalStepsEl) {
+    guideModalStepsEl.innerHTML = meta.steps
+      .map(
+        (text, idx) =>
+          `<li><span class="guide-modal-step-num" style="background:${meta.color}">${idx + 1}</span><span>${text}</span></li>`
+      )
+      .join('');
+  }
+  const relPath = `./assets/guides/${meta.file}`;
+  if (guideModalMissingPathEl) guideModalMissingPathEl.textContent = relPath;
+  if (guideModalMissingEl) guideModalMissingEl.classList.add('hidden');
+  if (guideModalVideoEl) {
+    guideModalVideoEl.style.visibility = 'visible';
+    guideModalVideoEl.onerror = () => {
+      guideModalVideoEl.style.visibility = 'hidden';
+      guideModalMissingEl?.classList.remove('hidden');
+    };
+    guideModalVideoEl.onloadeddata = () => {
+      guideModalMissingEl?.classList.add('hidden');
+      guideModalVideoEl.style.visibility = 'visible';
+    };
+    guideModalVideoEl.src = relPath;
+    guideModalVideoEl.load();
+    guideModalVideoEl.play().catch(() => {});
+  }
+  if (guideModalTabsEl) {
+    guideModalTabsEl.innerHTML = GUIDE_PROCESS_ORDER.map((c) => {
+      const m = GUIDE_PROCESS_META[c];
+      const active = c === meta.code;
+      const style = active ? `style="background:${m.color};border-color:${m.color}"` : '';
+      return `<button type="button" class="guide-tab-btn${active ? ' active' : ''}" data-guide-tab="${c}" ${style}><strong>${c}</strong><span>${m.shortName}</span></button>`;
+    }).join('');
+  }
+}
+
+function openGuideVideoModal(code) {
+  if (!guideVideoModalEl) return;
+  renderGuideVideoModal(code);
+  guideVideoModalEl.classList.remove('hidden');
+}
+
+function closeGuideVideoModal() {
+  if (!guideVideoModalEl) return;
+  guideVideoModalEl.classList.add('hidden');
+  if (guideModalVideoEl) {
+    guideModalVideoEl.pause();
+    guideModalVideoEl.removeAttribute('src');
+    guideModalVideoEl.load();
+  }
+}
+
+if (manualPreviewHostEl) {
+  manualPreviewHostEl.addEventListener('click', (e) => {
+    const trigger = e.target.closest('[data-guide-code]');
+    if (!trigger) return;
+    openGuideVideoModal(trigger.getAttribute('data-guide-code'));
+  });
+}
+if (guideModalTabsEl) {
+  guideModalTabsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-guide-tab]');
+    if (!btn) return;
+    renderGuideVideoModal(btn.getAttribute('data-guide-tab'));
+  });
+}
+if (btnCloseGuideVideo) btnCloseGuideVideo.addEventListener('click', closeGuideVideoModal);
+if (guideVideoModalEl) {
+  guideVideoModalEl.addEventListener('click', (e) => {
+    if (e.target === guideVideoModalEl) closeGuideVideoModal();
+  });
 }
 
 function openManualModal() {
@@ -4187,8 +4333,14 @@ if (manualModalEl) {
   });
 }
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && manualModalEl && !manualModalEl.classList.contains('hidden')) {
-    manualModalEl.classList.add('hidden');
+  if (e.key === 'Escape') {
+    if (guideVideoModalEl && !guideVideoModalEl.classList.contains('hidden')) {
+      closeGuideVideoModal();
+      return;
+    }
+    if (manualModalEl && !manualModalEl.classList.contains('hidden')) {
+      manualModalEl.classList.add('hidden');
+    }
   }
 });
 

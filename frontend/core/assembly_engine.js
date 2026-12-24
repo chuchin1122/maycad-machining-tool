@@ -669,25 +669,49 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
         }
       }
     } else if (proc === 'double_whistle_hole') {
-      const distEnd = Math.min(33, srcP.length_mm * 0.4);
-      const along = j.src_end === 'start' ? distEnd : srcP.length_mm - distEnd;
+      const srcBase = getBaseModule(srcP.section_w, srcP.section_h);
+      const slideLen = Math.max(35, base * 1.3);
+      const awayDir = j.src_end === 'start' ? srcP.axis_y : scale(srcP.axis_y, -1);
+      const srcEndPt = j.src_end === 'start' ? srcP.start_xyz : srcP.end_xyz;
       const activeFaces = getWhistleActiveNormals(annotations[j.joint_id], srcP, dstP);
       const relSlot = sub(j.contact_point_xyz, srcP.start_xyz);
-      const slotU = dot(relSlot, srcP.axis_x);
-      const slotV = dot(relSlot, srcP.axis_z);
+
+      // Rule 2a: Whistle connector body lateral slide-in clearance along dst T-slot (whistle_slide_clearance)
+      const slidePlanePt = add(j.contact_point_xyz, scale(awayDir, Math.min(base * 0.3, srcP.length_mm * 0.15)));
+      for (const { normal, halfDist } of activeFaces) {
+        const align = dot(normal, dstP.axis_y);
+        const slideDir = align >= 0 ? dstP.axis_y : scale(dstP.axis_y, -1);
+        const distToSrcFace = Math.max(1.0, halfDist - dot(relSlot, normal));
+        const sp0 = add(slidePlanePt, scale(slideDir, distToSrcFace + 1.0));
+        const sp1 = add(slidePlanePt, scale(slideDir, Math.max(distToSrcFace + 1.0, slideLen)));
+        for (const other of profiles) {
+          const oid = String(other.id);
+          if (exclude.has(oid)) continue;
+          if (segmentIntersectsProfileOBB(sp0, sp1, other, 0.4)) {
+            addEdge(`j:${j.joint_id}`, `p:${oid}`, 'whistle_slide_clearance', `型材 #${oid} 会挡住口哨连接件本体沿槽滑入`);
+          }
+        }
+      }
+
+      // Rule 2b: Hex wrench clearance along src axis away from dst above the opened slot(s) (tool_clearance)
+      const distStart = Math.min(18, srcP.length_mm * 0.25);
+      const distHole = Math.min(33, srcP.length_mm * 0.4);
+      const wrenchOff = Math.max(2.0, srcBase * 0.15);
       for (const { normal, halfDist } of activeFaces) {
         const isX = Math.abs(dot(normal, srcP.axis_x)) > 0.9;
-        const basePt = add(
-          add(srcP.start_xyz, scale(srcP.axis_y, along)),
-          scale(isX ? srcP.axis_z : srcP.axis_x, isX ? slotV : slotU)
+        const perpAxis = isX ? srcP.axis_z : srcP.axis_x;
+        const perpCoord = dot(relSlot, perpAxis);
+        const slotSurfacePt = add(
+          add(srcEndPt, scale(perpAxis, perpCoord)),
+          scale(normal, halfDist + wrenchOff)
         );
-        const p0 = add(basePt, scale(normal, halfDist + 1.0));
-        const p1 = add(basePt, scale(normal, halfDist + clearanceLen));
+        const p0 = add(slotSurfacePt, scale(awayDir, distStart));
+        const p1 = add(slotSurfacePt, scale(awayDir, distHole + clearanceLen));
         for (const other of profiles) {
           const oid = String(other.id);
           if (exclude.has(oid)) continue;
           if (segmentIntersectsProfileOBB(p0, p1, other, 0.4)) {
-            addEdge(`j:${j.joint_id}`, `p:${oid}`, 'tool_clearance', `口哨顶丝通道遮挡：先完成 ${j.joint_id} 锁紧，再安装型材 #${oid}`);
+            addEdge(`j:${j.joint_id}`, `p:${oid}`, 'tool_clearance', `口哨顶丝扳手通道遮挡：先完成 ${j.joint_id} 锁紧，再安装型材 #${oid}`);
           }
         }
       }
@@ -763,7 +787,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
             internalProfEdges.push({ from: fromPid, to: toPid, edge: e });
           }
         }
-      } else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slot_entry') && groupJointSet.has(e.from) && e.to.startsWith('p:')) {
+      } else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') && groupJointSet.has(e.from) && e.to.startsWith('p:')) {
         const jFrom = jointsById.get(e.from.slice(2));
         const toPid = e.to.slice(2);
         if (jFrom && memberSet.has(toPid)) {
@@ -882,7 +906,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
               }
             }
           }
-        } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slot_entry') {
+        } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') {
           const jA = jointsById.get(e.from.slice(2));
           const blockerPid = e.to.slice(2);
           if (!jA || !pMap.has(blockerPid)) continue;
@@ -946,7 +970,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     for (const e of dagEdges) {
       if (e.rule === 'short_before_long' && st.joint_ids.includes(e.to.slice(2))) {
         activeNotes.push(e.reason);
-      } else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slot_entry') && st.joint_ids.includes(e.from.slice(2))) {
+      } else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') && st.joint_ids.includes(e.from.slice(2))) {
         activeNotes.push(e.reason);
       }
     }
@@ -972,7 +996,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
       if (a !== undefined && b !== undefined && a > b) {
         warnings.push(`步骤顺序违反物理约束：${e.reason}（当前第 ${a + 1} 步晚于第 ${b + 1} 步）`);
       }
-    } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slot_entry') {
+    } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') {
       const a = jointToStepIdx.get(e.from.slice(2));
       const b = profileToStepIdx.get(e.to.slice(2));
       if (a !== undefined && b !== undefined && a > b) {

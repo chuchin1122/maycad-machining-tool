@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.1</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.2</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -70,7 +70,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.0.0-beta.1</span>
+        <span class="badge mobile-badge">v2.0.0-beta.2</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -207,7 +207,36 @@
           <button id="btnCloseManual" class="btn-link" type="button">关闭</button>
         </div>
       </div>
+      <div id="manualQrNotice" class="manual-qr-notice hidden">
+        本地预览二维码，线上部署后将自动指向正式域名（点击封面扫码卡片或步骤图工艺徽标可预览演示视频）
+      </div>
       <div id="manualPreviewHost" class="sheet-preview-host manual-preview-host"></div>
+    </div>
+  </div>
+
+  <!-- In-app Process Guide Video Modal (opens over manual preview) -->
+  <div id="guideVideoModal" class="modal-backdrop guide-video-backdrop hidden">
+    <div class="modal-card guide-video-card">
+      <div class="modal-header">
+        <div class="guide-modal-heading">
+          <span id="guideModalBadge" class="guide-modal-badge">A</span>
+          <span id="guideModalTitle">长螺丝沉头孔</span>
+        </div>
+        <button id="btnCloseGuideVideo" class="btn-link" type="button">关闭</button>
+      </div>
+      <div class="guide-video-body">
+        <div class="guide-video-stage">
+          <video id="guideModalVideo" autoplay muted loop playsinline controls preload="metadata"></video>
+          <div id="guideModalMissing" class="guide-video-missing hidden">
+            <div class="guide-missing-icon">▶</div>
+            <div class="guide-missing-title">演示视频尚未上传</div>
+            <div id="guideModalMissingPath" class="guide-missing-path">./assets/guides/long-screw.mp4</div>
+            <div class="guide-missing-hint">将对应 MP4 放入上述目录后刷新即可播放，下方安装要点仍可先参考。</div>
+          </div>
+        </div>
+        <ol id="guideModalSteps" class="guide-modal-steps"></ol>
+        <div id="guideModalTabs" class="guide-modal-tabs"></div>
+      </div>
     </div>
   </div>
 
