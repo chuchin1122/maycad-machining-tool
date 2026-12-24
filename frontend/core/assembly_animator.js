@@ -2,11 +2,15 @@
  * Pure zero-DOM module for 3D step-by-step fly-in animation trajectories,
  * easing curves, and timeline scheduling.
  *
- * Strictly reuses v2.0 assembly engine step semantics:
- * - step_kind: 'subassembly' | 'merge'
- * - existing_profile_ids: stationary base profiles
- * - highlight_profile_ids: arriving profiles (new loose parts and/or pre-built subassemblies)
- * - loose_new_profile_ids: loose new parts only (not pre-built subassembly members)
+ * Strictly aligns fly-in motion with physical screw/connector installation axes:
+ * 1. Standalone subassembly frame: clamped crossbars (joint.src) stay stationary [0,0,0];
+ *    clamping rails (joint.dst) slide straight inward along the screw axis (pure single-axis).
+ * 2. Sandwich merge (two existing frames linked by bridge columns):
+ *    bottom frame stays [0,0,0], bridge columns drop [0,+D,0], upper frame drops [0,+1.8*D,0]
+ *    (pure single-axis along the connecting column / A-screw axis, zero horizontal piercing).
+ * 3. End-cap side merge (single pre-assembled subassembly entering from one side):
+ *    moves strictly as one rigid block along the pure A-screw installation axis (zero oblique drift).
+ * 4. Generic fallback: snaps strictly to the connected joint's screw/slide axis (pure single-axis, up >= 0).
  */
 
 function clamp(v, lo, hi) {
@@ -18,8 +22,8 @@ function cleanZero(v) {
   return Object.is(r, -0) ? 0 : r;
 }
 
-function add3(a, b) {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+function round2(v) {
+  return cleanZero(Math.round((Number(v) || 0) * 100) / 100);
 }
 
 function sub3(a, b) {
@@ -27,16 +31,11 @@ function sub3(a, b) {
 }
 
 function scale3(a, s) {
-  return [a[0] * s, a[1] * s, a[2] * s];
+  return [cleanZero(a[0] * s), cleanZero(a[1] * s), cleanZero(a[2] * s)];
 }
 
 function len3(a) {
   return Math.hypot(a[0], a[1], a[2]);
-}
-
-function norm3(a) {
-  const l = len3(a);
-  return l > 1e-6 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 0];
 }
 
 function profileMid(p) {
@@ -89,42 +88,67 @@ function pickUpAxisIndex(model) {
 }
 
 /**
- * Push direction vector outward along its dominant axis while preventing
- * underground entry (up-axis component is never negative).
+ * Dominant axis index (0=X, 1=Y, 2=Z) of a vector.
  */
-function sanitizeOutwardDirection(rawVec, upIdx) {
-  const n = norm3(rawVec);
-  if (len3(n) < 1e-4) {
-    const up = [0, 0, 0];
-    up[upIdx] = 1;
-    return up;
+function dominantAxisIndex(vec, fallback = 1) {
+  const ax = Math.abs(Number(vec?.[0]) || 0);
+  const ay = Math.abs(Number(vec?.[1]) || 0);
+  const az = Math.abs(Number(vec?.[2]) || 0);
+  if (Math.max(ax, ay, az) < 1e-5) return fallback;
+  if (ay > ax && ay >= az) return 1;
+  if (az > ax && az > ay) return 2;
+  return 0;
+}
+
+/**
+ * Snap any vector strictly to a single cardinal axis [±1,0,0] | [0,±1,0] | [0,0,±1].
+ * Never allows flying upward from underground along the up axis.
+ */
+function snapToPureAxis(vec, upIdx, { allowNegUp = false } = {}) {
+  const dom = dominantAxisIndex(vec, upIdx);
+  const out = [0, 0, 0];
+  out[dom] = (Number(vec?.[dom]) || 0) >= 0 ? 1 : -1;
+  if (dom === upIdx && !allowNegUp && out[dom] < 0) out[dom] = 1;
+  return out;
+}
+
+function makePureAxisVec(axisIdx, sign = 1) {
+  const out = [0, 0, 0];
+  out[axisIdx] = sign >= 0 ? 1 : -1;
+  return out;
+}
+
+function processWeight(proc) {
+  if (proc === 'countersunk_long_screw') return 4; // A
+  if (proc === 'through_short_screw_fastener') return 3; // B
+  if (proc === 'double_whistle_hole') return 2; // C1/C2
+  return 1; // geometric unannotated joint
+}
+
+/**
+ * Build a weighted axis vote [wx, wy, wz] from joints, returning the dominant axis index.
+ */
+function pickDominantJointAxis(joints, profilesById, annotations, { mode = 'screw', fallback = 1 } = {}) {
+  const votes = [0, 0, 0];
+  for (const j of joints) {
+    const proc = annotations?.[j.joint_id]?.process || '';
+    const w = processWeight(proc);
+    let vec = null;
+    if (mode === 'whistle_slot' && proc === 'double_whistle_hole') {
+      const dstP = profilesById.get(String(j.dst_profile_id));
+      vec = dstP?.axis_y;
+    } else if (j.normal_xyz && len3(j.normal_xyz) > 0.5) {
+      vec = j.normal_xyz;
+    } else {
+      const srcP = profilesById.get(String(j.src_profile_id));
+      vec = srcP?.axis_y;
+    }
+    if (!vec) continue;
+    const dom = dominantAxisIndex(vec, -1);
+    if (dom >= 0) votes[dom] += w;
   }
-
-  // Dominant axis blend keeps trajectories clean, orthogonal, and unmistakable
-  const abs = [Math.abs(n[0]), Math.abs(n[1]), Math.abs(n[2])];
-  let dom = 0;
-  if (abs[1] > abs[dom]) dom = 1;
-  if (abs[2] > abs[dom]) dom = 2;
-
-  const domVec = [0, 0, 0];
-  domVec[dom] = n[dom] >= 0 ? 1 : -1;
-
-  // Never allow flying up from below the floor
-  if (dom === upIdx && domVec[upIdx] < 0) {
-    domVec[upIdx] = 1;
-  }
-
-  const blended = [
-    domVec[0] * 0.78 + n[0] * 0.22,
-    domVec[1] * 0.78 + n[1] * 0.22,
-    domVec[2] * 0.78 + n[2] * 0.22,
-  ];
-  if (blended[upIdx] < 0) {
-    blended[upIdx] = Math.abs(blended[upIdx]) * 0.35;
-  }
-  const out = norm3(blended);
-  if (out[upIdx] < 0) out[upIdx] = 0;
-  return out.map((v) => cleanZero(Math.round(v * 1e6) / 1e6));
+  if (Math.max(...votes) <= 0) return fallback;
+  return dominantAxisIndex(votes, fallback);
 }
 
 /**
@@ -161,65 +185,131 @@ export function interpolateFlyOpacity(progress, minOpacity = 0.25) {
 }
 
 /**
- * Group arriving profiles of a merge step into rigid pre-assembled subassembly units
- * (plus any remaining loose bridge profiles).
+ * Build membership map: profileId -> earlier subassembly key.
  */
-function partitionMergeGroups(step, highlightIds, looseSet, options = {}) {
-  const preassembledIds = highlightIds.filter((id) => !looseSet.has(id));
-  const looseIds = highlightIds.filter((id) => looseSet.has(id));
-  const rigidGroups = [];
-
-  // Map each profile id to the earliest subassembly step/group it belongs to
-  const memberToGroupKey = new Map();
+function buildSubassemblyMembership(step, options = {}) {
+  const memberToKey = new Map();
   const subList = Array.isArray(options.subassemblies) ? options.subassemblies : [];
   subList.forEach((sub, idx) => {
     const key = sub.id || `sub_${idx}`;
     for (const pid of sub.profile_ids || []) {
       const k = String(pid);
-      if (!memberToGroupKey.has(k)) memberToGroupKey.set(k, key);
+      if (!memberToKey.has(k)) memberToKey.set(k, key);
     }
   });
   const allSteps = Array.isArray(options.allSteps) ? options.allSteps : [];
   for (const st of allSteps) {
-    if (st === step) break;
+    if (st === step || st?.id === step?.id) break;
     if (st?.step_kind === 'subassembly') {
       const key = st.subassembly_id || st.id;
       for (const pid of st.new_profile_ids || st.profile_ids || []) {
         const k = String(pid);
-        if (!memberToGroupKey.has(k)) memberToGroupKey.set(k, key);
+        if (!memberToKey.has(k)) memberToKey.set(k, key);
       }
     }
   }
-
-  if (preassembledIds.length > 0) {
-    const bucketMap = new Map();
-    for (const pid of preassembledIds) {
-      const gKey = memberToGroupKey.get(pid) || '__merged_unit__';
-      if (!bucketMap.has(gKey)) bucketMap.set(gKey, []);
-      bucketMap.get(gKey).push(pid);
-    }
-    for (const ids of bucketMap.values()) {
-      rigidGroups.push(ids);
-    }
-  }
-
-  return { rigidGroups, looseIds };
+  return memberToKey;
 }
 
 /**
- * Compute per-profile starting fly-in offset vectors [dx, dy, dz] (mm)
- * for all arriving/highlighted profiles in a single assembly step.
- * Stationary existing profiles are NOT included (implicitly [0, 0, 0]).
+ * Partition existing profile IDs into connected subassembly components using joints
+ * AND earlier subassembly step grouping.
+ */
+function findExistingComponents(existingIds, allJoints, memberToKey) {
+  const idSet = new Set(existingIds);
+  const adj = new Map();
+  for (const id of existingIds) adj.set(id, new Set());
+
+  // Link profiles sharing any joint inside existingIds
+  for (const j of allJoints) {
+    const a = String(j.src_profile_id);
+    const b = String(j.dst_profile_id);
+    if (idSet.has(a) && idSet.has(b) && a !== b) {
+      adj.get(a).add(b);
+      adj.get(b).add(a);
+    }
+  }
+
+  // Also link profiles that belonged to the exact same earlier subassembly step
+  const bySubKey = new Map();
+  for (const id of existingIds) {
+    const key = memberToKey.get(id);
+    if (!key) continue;
+    if (!bySubKey.has(key)) bySubKey.set(key, []);
+    bySubKey.get(key).push(id);
+  }
+  for (const ids of bySubKey.values()) {
+    for (let i = 1; i < ids.length; i++) {
+      adj.get(ids[0]).add(ids[i]);
+      adj.get(ids[i]).add(ids[0]);
+    }
+  }
+
+  const visited = new Set();
+  const comps = [];
+  for (const startId of existingIds) {
+    if (visited.has(startId)) continue;
+    const comp = [];
+    const queue = [startId];
+    visited.add(startId);
+    while (queue.length) {
+      const cur = queue.shift();
+      comp.push(cur);
+      for (const nxt of adj.get(cur) || []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    comps.push(comp);
+  }
+  return comps;
+}
+
+/**
+ * Determine pure single-axis outward direction for a generic loose/supplement profile.
+ */
+function computeLooseProfilePureDir(pid, p, stepJoints, profilesById, annotations, refCentroid, upIdx) {
+  const relJoints = stepJoints.filter(
+    (j) => String(j.src_profile_id) === pid || String(j.dst_profile_id) === pid
+  );
+  const mid = profileMid(p);
+  const outward = sub3(mid, refCentroid);
+
+  if (relJoints.length > 0) {
+    relJoints.sort((a, b) => processWeight(annotations?.[b.joint_id]?.process) - processWeight(annotations?.[a.joint_id]?.process));
+    const best = relJoints[0];
+    const proc = annotations?.[best.joint_id]?.process || '';
+    let axisIdx = -1;
+    if (proc === 'double_whistle_hole') {
+      const dstP = profilesById.get(String(best.dst_profile_id));
+      axisIdx = dstP ? dominantAxisIndex(dstP.axis_y, upIdx) : upIdx;
+    } else if (best.normal_xyz && len3(best.normal_xyz) > 0.5) {
+      axisIdx = dominantAxisIndex(best.normal_xyz, upIdx);
+    } else {
+      const srcP = profilesById.get(String(best.src_profile_id));
+      axisIdx = srcP ? dominantAxisIndex(srcP.axis_y, upIdx) : upIdx;
+    }
+    let sign = outward[axisIdx] >= 0 ? 1 : -1;
+    if (Math.abs(outward[axisIdx]) < 5) {
+      if (axisIdx === upIdx) sign = 1;
+      else if (best.normal_xyz) sign = best.normal_xyz[axisIdx] >= 0 ? 1 : -1;
+    }
+    if (axisIdx === upIdx && sign < 0) sign = 1;
+    return makePureAxisVec(axisIdx, sign);
+  }
+
+  return snapToPureAxis(outward, upIdx);
+}
+
+/**
+ * Compute per-profile starting fly-in offset vectors [dx, dy, dz] (mm).
+ * Every returned vector is strictly single-axis (other two axes are exactly 0).
  *
- * @param {Object} step - assembly step from buildAssemblyPlan()
- * @param {Object} model - canonical model from parseSceneText()
- * @param {Object} [options]
- * @param {Array} [options.subassemblies] - assemblyPlan.subassemblies
- * @param {Array} [options.allSteps] - assemblyPlan.steps
- * @param {number} [options.minDistMm=180]
- * @param {number} [options.maxDistMm=600]
- * @param {number} [options.diagFactor=0.35]
- * @returns {Map<string, number[]>} map of profileId -> [dx, dy, dz] starting offset
+ * Note: For sandwich merge steps, upper pre-assembled frame profiles from
+ * `existing_profile_ids` ARE intentionally included with [0, +1.8*D, 0]
+ * so the whole stack drops cleanly onto the bridge columns.
  */
 export function computeStepFlyInOffsets(step, model, options = {}) {
   const offsets = new Map();
@@ -227,14 +317,22 @@ export function computeStepFlyInOffsets(step, model, options = {}) {
 
   const profilesById = new Map(model.profiles.map((p) => [String(p.id), p]));
   const highlightIds = (step.highlight_profile_ids || step.new_profile_ids || step.profile_ids || []).map(String);
-  if (!highlightIds.length) return offsets;
-
   const existingIds = (step.existing_profile_ids || []).map(String);
-  const looseSet = new Set(
-    (Array.isArray(step.loose_new_profile_ids) ? step.loose_new_profile_ids : highlightIds).map(String)
-  );
-  const upIdx = pickUpAxisIndex(model);
+  if (!highlightIds.length && !existingIds.length) return offsets;
 
+  const allJoints = Array.isArray(options.joints) ? options.joints : [];
+  const annotations = options.annotations || {};
+  const stepJointIdSet = new Set((step.joint_ids || []).map(String));
+  const stepJoints = stepJointIdSet.size > 0
+    ? allJoints.filter((j) => stepJointIdSet.has(String(j.joint_id)))
+    : (() => {
+        const visSet = new Set([...existingIds, ...highlightIds]);
+        return allJoints.filter(
+          (j) => visSet.has(String(j.src_profile_id)) && visSet.has(String(j.dst_profile_id))
+        );
+      })();
+
+  const upIdx = pickUpAxisIndex(model);
   const modelPoints = [];
   for (const p of model.profiles) {
     if (Array.isArray(p.start_xyz)) modelPoints.push(p.start_xyz);
@@ -242,63 +340,202 @@ export function computeStepFlyInOffsets(step, model, options = {}) {
   }
   const modelBounds = computePointsBounds(modelPoints);
   const minDist = Number.isFinite(options.minDistMm) ? options.minDistMm : 180;
-  const maxDist = Number.isFinite(options.maxDistMm) ? options.maxDistMm : 600;
-  const diagFactor = Number.isFinite(options.diagFactor) ? options.diagFactor : 0.35;
-  const baseDist = clamp(modelBounds.diag * diagFactor, minDist, maxDist);
+  const maxDist = Number.isFinite(options.maxDistMm) ? options.maxDistMm : 520;
+  const diagFactor = Number.isFinite(options.diagFactor) ? options.diagFactor : 0.28;
+  const baseDist = round2(clamp(modelBounds.diag * diagFactor, minDist, maxDist));
 
+  const memberToKey = buildSubassemblyMembership(step, options);
+  const looseSet = new Set(
+    (Array.isArray(step.loose_new_profile_ids) ? step.loose_new_profile_ids : highlightIds).map(String)
+  );
   const isMerge = step.step_kind === 'merge' || step.kind === 'merge';
-  if (isMerge && existingIds.length > 0) {
-    const existingCentroid = computeProfilesCentroid(existingIds, profilesById);
-    const { rigidGroups, looseIds } = partitionMergeGroups(step, highlightIds, looseSet, options);
 
-    // 1) Pre-assembled subassemblies move together as a single rigid block (100% shared vector)
-    for (const grpIds of rigidGroups) {
-      const grpCentroid = computeProfilesCentroid(grpIds, profilesById);
-      const rawDir = sub3(grpCentroid, existingCentroid);
-      const dir = sanitizeOutwardDirection(rawDir, upIdx);
-      const sharedOffset = scale3(dir, baseDist).map((v) => cleanZero(Math.round(v * 100) / 100));
-      for (const pid of grpIds) {
-        offsets.set(pid, [...sharedOffset]);
+  // --------------------------------------------------------------------------
+  // Case 1 & 2: MERGE step (sandwich stack vs side end-cap vs loose bridge)
+  // --------------------------------------------------------------------------
+  if (isMerge && existingIds.length > 0) {
+    const looseIds = highlightIds.filter((id) => looseSet.has(id));
+    const preassembledIds = highlightIds.filter((id) => !looseSet.has(id));
+    const existingComps = findExistingComponents(existingIds, allJoints, memberToKey);
+
+    // Case 2A: SANDWICH MERGE — 2+ disconnected existing frames bridged by loose columns/bars
+    if (existingComps.length >= 2 && looseIds.length > 0) {
+      // Determine bridge axis: prefer dominant axis of loose connecting profiles (e.g. vertical posts => Y)
+      const bridgeAxisVotes = [0, 0, 0];
+      for (const lid of looseIds) {
+        const p = profilesById.get(lid);
+        if (p?.axis_y) {
+          const d = dominantAxisIndex(p.axis_y, upIdx);
+          bridgeAxisVotes[d] += 2;
+        }
+      }
+      // Also reinforce with step A/B screw normal votes
+      for (const j of stepJoints) {
+        const proc = annotations?.[j.joint_id]?.process || '';
+        const w = processWeight(proc);
+        if (j.normal_xyz && len3(j.normal_xyz) > 0.5) {
+          bridgeAxisVotes[dominantAxisIndex(j.normal_xyz, upIdx)] += w;
+        }
+      }
+      const bridgeAxis = dominantAxisIndex(bridgeAxisVotes, upIdx);
+
+      const compInfos = existingComps.map((ids) => {
+        const c = computeProfilesCentroid(ids, profilesById);
+        return { ids, centroid: c, coord: c[bridgeAxis] };
+      });
+      compInfos.sort((a, b) => a.coord - b.coord);
+
+      const span = compInfos[compInfos.length - 1].coord - compInfos[0].coord;
+      if (span > 50) {
+        const axisDir = makePureAxisVec(bridgeAxis, 1);
+        const midDist = round2(baseDist);
+        const midOffset = scale3(axisDir, midDist).map(round2);
+
+        // Lowest / base component stays strictly stationary [0, 0, 0]
+        // Loose bridge columns drop strictly along +bridgeAxis by D
+        for (const lid of looseIds) {
+          offsets.set(lid, [...midOffset]);
+        }
+
+        // Upper pre-assembled frame(s) drop strictly along +bridgeAxis by 1.8 * D (2nd tier = 2.6 * D)
+        for (let k = 1; k < compInfos.length; k++) {
+          const mult = 1 + 0.8 * k;
+          const upperOffset = scale3(axisDir, round2(midDist * mult)).map(round2);
+          for (const pid of compInfos[k].ids) {
+            offsets.set(pid, [...upperOffset]);
+          }
+        }
+        return offsets;
       }
     }
 
-    // 2) Loose bridge/supplement parts fly in from their outward side relative to base frame
+    // Case 2B: END-CAP / SIDE MERGE — one or more pre-assembled subassemblies pushed in along screw axis
+    const existingCentroid = computeProfilesCentroid(existingIds, profilesById);
+    const existingSet = new Set(existingIds);
+
+    if (preassembledIds.length > 0) {
+      const buckets = new Map();
+      for (const pid of preassembledIds) {
+        const key = memberToKey.get(pid) || '__merged_unit__';
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(pid);
+      }
+
+      for (const grpIds of buckets.values()) {
+        const grpSet = new Set(grpIds);
+        const grpCentroid = computeProfilesCentroid(grpIds, profilesById);
+        const outward = sub3(grpCentroid, existingCentroid);
+
+        // Joints strictly connecting this incoming subassembly to the existing frame
+        const connJoints = stepJoints.filter((j) => {
+          const s = String(j.src_profile_id);
+          const d = String(j.dst_profile_id);
+          return (grpSet.has(s) && existingSet.has(d)) || (existingSet.has(s) && grpSet.has(d));
+        });
+
+        let dir;
+        if (connJoints.length > 0) {
+          const screwAxis = pickDominantJointAxis(connJoints, profilesById, annotations, {
+            mode: 'screw',
+            fallback: dominantAxisIndex(outward, upIdx),
+          });
+          let sign = outward[screwAxis] >= 0 ? 1 : -1;
+          if (screwAxis === upIdx && sign < 0) sign = 1;
+          dir = makePureAxisVec(screwAxis, sign);
+        } else {
+          dir = snapToPureAxis(outward, upIdx);
+        }
+
+        const sharedOffset = scale3(dir, baseDist).map(round2);
+        for (const pid of grpIds) {
+          offsets.set(pid, [...sharedOffset]);
+        }
+      }
+    }
+
+    // Case 2C: Loose bridge/supplement parts in a non-sandwich merge step
     const looseCentroid = looseIds.length > 1
       ? computeProfilesCentroid(looseIds, profilesById)
       : existingCentroid;
-    const singleLooseDist = clamp(baseDist * 0.85, minDist, maxDist);
+    const singleDist = round2(clamp(baseDist * 0.88, minDist, maxDist));
     for (const pid of looseIds) {
       const p = profilesById.get(pid);
       if (!p) continue;
-      const mid = profileMid(p);
-      let rawDir = sub3(mid, existingCentroid);
-      if (len3(rawDir) < 20) rawDir = sub3(mid, looseCentroid);
-      const dir = sanitizeOutwardDirection(rawDir, upIdx);
-      const off = scale3(dir, singleLooseDist).map((v) => cleanZero(Math.round(v * 100) / 100));
-      offsets.set(pid, off);
+      const ref = len3(sub3(profileMid(p), existingCentroid)) >= 20 ? existingCentroid : looseCentroid;
+      const dir = computeLooseProfilePureDir(pid, p, stepJoints, profilesById, annotations, ref, upIdx);
+      offsets.set(pid, scale3(dir, singleDist).map(round2));
+    }
+    return offsets;
+  }
+
+  // --------------------------------------------------------------------------
+  // Case 3: STANDALONE SUBASSEMBLY FRAME
+  // Clamped crossbars (joint.src) stay stationary [0, 0, 0].
+  // Clamping rails/posts (joint.dst) slide straight inward along the screw axis.
+  // --------------------------------------------------------------------------
+  const stepCentroid = computeProfilesCentroid(highlightIds, profilesById);
+  const subDist = round2(clamp(baseDist * 0.72, minDist, maxDist));
+
+  if (highlightIds.length === 1) {
+    offsets.set(highlightIds[0], scale3(makePureAxisVec(upIdx, 1), subDist).map(round2));
+    return offsets;
+  }
+
+  const hlSet = new Set(highlightIds);
+  const internalJoints = stepJoints.filter(
+    (j) => hlSet.has(String(j.src_profile_id)) && hlSet.has(String(j.dst_profile_id))
+  );
+
+  if (internalJoints.length > 0) {
+    const dstJointsMap = new Map();
+    const srcRoleSet = new Set();
+    for (const j of internalJoints) {
+      const s = String(j.src_profile_id);
+      const d = String(j.dst_profile_id);
+      srcRoleSet.add(s);
+      if (!dstJointsMap.has(d)) dstJointsMap.set(d, []);
+      dstJointsMap.get(d).push(j);
     }
 
+    // Pure clamping rails: profiles that act as `dst` (receive screws from crossbars)
+    const dstIds = Array.from(dstJointsMap.keys()).filter((id) => !srcRoleSet.has(id));
+    const effectiveDstIds = dstIds.length > 0 ? dstIds : Array.from(dstJointsMap.keys());
+
+    // Clamped crossbars stay strictly stationary [0, 0, 0] (explicitly stored as [0,0,0] for clarity)
+    const dstSet = new Set(effectiveDstIds);
+    for (const pid of highlightIds) {
+      if (!dstSet.has(pid)) {
+        offsets.set(pid, [0, 0, 0]);
+      }
+    }
+
+    // Each clamping rail slides straight inward along the screw axis (pure single-axis opposing push)
+    for (const pid of effectiveDstIds) {
+      const p = profilesById.get(pid);
+      if (!p) continue;
+      const myJoints = dstJointsMap.get(pid) || [];
+      const outward = sub3(profileMid(p), stepCentroid);
+      const screwAxis = pickDominantJointAxis(myJoints, profilesById, annotations, {
+        mode: 'screw',
+        fallback: dominantAxisIndex(outward, upIdx),
+      });
+      let sign = outward[screwAxis] >= 0 ? 1 : -1;
+      if (Math.abs(outward[screwAxis]) < 5) {
+        if (screwAxis === upIdx) sign = 1;
+        else if (myJoints[0]?.normal_xyz) sign = myJoints[0].normal_xyz[screwAxis] >= 0 ? -1 : 1;
+      }
+      if (screwAxis === upIdx && sign < 0) sign = 1;
+      offsets.set(pid, scale3(makePureAxisVec(screwAxis, sign), subDist).map(round2));
+    }
     return offsets;
   }
 
-  // Subassembly build step: parts fly in smoothly from outward directions around step centroid
-  const stepCentroid = computeProfilesCentroid(highlightIds, profilesById);
-  const stepDist = clamp(baseDist * 0.78, minDist, maxDist);
-  if (highlightIds.length === 1) {
-    const up = [0, 0, 0];
-    up[upIdx] = 1;
-    offsets.set(highlightIds[0], scale3(up, stepDist));
-    return offsets;
-  }
-
+  // Fallback when no internal joints exist in the step
   for (const pid of highlightIds) {
     const p = profilesById.get(pid);
     if (!p) continue;
-    const mid = profileMid(p);
-    const rawDir = sub3(mid, stepCentroid);
-    const dir = sanitizeOutwardDirection(rawDir, upIdx);
-    const off = scale3(dir, stepDist).map((v) => cleanZero(Math.round(v * 100) / 100));
-    offsets.set(pid, off);
+    const dir = computeLooseProfilePureDir(pid, p, stepJoints, profilesById, annotations, stepCentroid, upIdx);
+    offsets.set(pid, scale3(dir, subDist).map(round2));
   }
   return offsets;
 }
@@ -406,5 +643,3 @@ export function buildAnimationTimeline(steps, options = {}) {
   };
   return timeline;
 }
-
-export { add3 };

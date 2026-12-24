@@ -4523,11 +4523,17 @@ function startStepCameraTransition(step, nowMs, durationMs = 450) {
 function applyFlyVisuals(stepOffsets, flyProgress, phase) {
   const arrivingOp = interpolateFlyOpacity(flyProgress, 0.25);
   const landed = phase !== 'fly' || flyProgress >= 1;
+  const curStep = assemblyPlan?.steps?.[previewAnimStepIdx];
+  const highlightSet = new Set(
+    (curStep?.highlight_profile_ids || curStep?.new_profile_ids || curStep?.profile_ids || []).map(String)
+  );
   for (const m of profileMeshes) {
     const pid = String(m.userData.id);
     if (!stepOffsets.has(pid)) continue;
     const off = stepOffsets.get(pid);
-    if (landed) {
+    const isZeroOff = off[0] === 0 && off[1] === 0 && off[2] === 0;
+    const isNewHighlight = highlightSet.has(pid);
+    if (landed || isZeroOff) {
       applyMeshFlyOffset(m, 0, 0, 0);
       m.material.transparent = false;
       m.material.opacity = 1.0;
@@ -4535,9 +4541,17 @@ function applyFlyVisuals(stepOffsets, flyProgress, phase) {
     } else {
       const [dx, dy, dz] = interpolateFlyIn(off, flyProgress);
       applyMeshFlyOffset(m, dx, dy, dz);
-      m.material.transparent = true;
-      m.material.opacity = arrivingOp;
-      m.material.depthWrite = false;
+      // Pre-assembled upper subassemblies descending in sandwich merges stay solid;
+      // newly highlighted arriving profiles gently fade in (0.25 -> 1.0).
+      if (isNewHighlight) {
+        m.material.transparent = true;
+        m.material.opacity = arrivingOp;
+        m.material.depthWrite = false;
+      } else {
+        m.material.transparent = false;
+        m.material.opacity = 1.0;
+        m.material.depthWrite = true;
+      }
     }
   }
   annotationsGroup.visible = landed;
@@ -4565,6 +4579,8 @@ function enterStepForAnim(stepIdx, nowMs, { instantCamera = false } = {}) {
   previewAnimStepOffsets = computeStepFlyInOffsets(step, currentPayload.model, {
     subassemblies: assemblyPlan.subassemblies,
     allSteps: assemblyPlan.steps,
+    joints: currentPayload.joints || [],
+    annotations,
   });
   resetAllProfileTransforms();
   syncPreviewBar();
