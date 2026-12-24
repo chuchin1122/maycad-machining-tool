@@ -2,8 +2,71 @@
  * Pure frontend machining compiler (1:1 port of backend/machining/compiler.py).
  */
 
+import { PROFILE_FACES } from './constants.js';
+
 export const OPPOSITE_FACE = { A: 'C', C: 'A', B: 'D', D: 'B' };
 const ORTHOGONAL_GROUP = { A: 'AC', C: 'AC', B: 'BD', D: 'BD' };
+export const FACE_ANGLE_DEG = { A: 0, B: 90, C: 180, D: 270 };
+
+/**
+ * Nearest-end signed distance rule (single source of truth for compiler & renderer):
+ *   d_left  = offset_mm
+ *   d_right = length_mm - offset_mm
+ *   if d_left <= d_right (<= L/2): +d_left (e.g. +300, +500)
+ *   else: -d_right (e.g. -300, -120)
+ */
+export function computeSignedDistMm(offsetMm, lengthMm) {
+  const len = Math.max(0, Number(lengthMm || 0));
+  const off = Number(offsetMm || 0);
+  const dLeft = Math.round(off * 10) / 10;
+  const dRight = Math.round((len - off) * 10) / 10;
+  const val = dLeft <= dRight ? dLeft : -dRight;
+  return Object.is(val, -0) ? 0 : val;
+}
+
+/**
+ * Strictly map an outward 3D normal vector into profile local face code A/B/C/D.
+ * Used when verifying/normalizing hole faces directly from 3D geometry.
+ */
+export function resolveFaceFromNormal(profile, normalXyz) {
+  if (!profile || !Array.isArray(normalXyz) || normalXyz.length !== 3) return null;
+  let bestFace = null;
+  let bestDot = -Infinity;
+  for (const [faceCode, axisKey, sign] of PROFILE_FACES) {
+    const axis = profile[axisKey];
+    if (!Array.isArray(axis) || axis.length !== 3) continue;
+    const d = (axis[0] * sign) * normalXyz[0] + (axis[1] * sign) * normalXyz[1] + (axis[2] * sign) * normalXyz[2];
+    if (d > bestDot) {
+      bestDot = d;
+      bestFace = faceCode;
+    }
+  }
+  return bestDot > 0.5 ? bestFace : null;
+}
+
+/**
+ * Describe each of the 4 physical faces (0°/90°/180°/270° looking from left end 0mm toward L).
+ */
+export function getProfileFaceMeta(sectionW, sectionH) {
+  const w = Number(sectionW || 0);
+  const h = Number(sectionH || 0);
+  const isRect = Math.abs(w - h) > 0.5;
+  const wideDim = Math.max(w, h);
+  const narrowDim = Math.min(w, h);
+  const makeMeta = (face, faceWidth) => ({
+    face,
+    angle_deg: FACE_ANGLE_DEG[face],
+    width_mm: round2(faceWidth),
+    is_rect: isRect,
+    width_tag: !isRect ? '' : (Math.abs(faceWidth - wideDim) <= 0.5 ? '宽' : (Math.abs(faceWidth - narrowDim) <= 0.5 ? '窄' : '')),
+  });
+  return {
+    A: makeMeta('A', h),
+    B: makeMeta('B', w),
+    C: makeMeta('C', h),
+    D: makeMeta('D', w),
+  };
+}
 
 export function getProfileDisplaySpec(profileOrGroup, profileNameOverrides = {}) {
   const key = String(profileOrGroup?.profile_type || '').trim();
@@ -153,42 +216,95 @@ function computeEndTapSignatureItems(list, flip, k) {
     .sort();
 }
 
-export function computeCanonicalSignature(profileEntry) {
+function transformSideFeature(sf, lengthMm, flip, k) {
+  let face = sf.face;
+  let offset = Number(sf.offset_mm);
+  let cross = Number(sf.cross_offset_mm || 0);
+  let toFace = sf.through_to_face || '';
+  let slotU = sf.slot_u_mm !== undefined ? Number(sf.slot_u_mm) : 0;
+  let slotV = sf.slot_v_mm !== undefined ? Number(sf.slot_v_mm) : 0;
+
+  // Proper rigid-body 180° rotation about Z: (x, y, z) -> (-x, -y, +z), det = +1
+  if (flip) {
+    offset = lengthMm - offset;
+    const [nf, s1] = FLIP_Z180[face];
+    face = nf;
+    cross *= s1;
+    slotU = -slotU;
+    if (FLIP_Z180[toFace]) toFace = FLIP_Z180[toFace][0];
+  }
+  // Proper rigid-body +90° rotation about Y: (x, y, z) -> (-z, +y, +x) -> wait: matches ROT_Y90:
+  // A(+X)->D(-Z), D(-Z)->C(-X), C(-X)->B(+Z), B(+Z)->A(+X); det = +1
+  const [rf, rc] = applyRotY(face, cross, k);
+  face = rf;
+  cross = rc;
+  if (ROT_Y90[toFace]) toFace = applyRotY(toFace, 0, k)[0];
+  const steps = k % 4;
+  for (let i = 0; i < steps; i++) {
+    const nu = slotV;
+    const nv = -slotU;
+    slotU = nu;
+    slotV = nv;
+  }
+
+  return { face, offset: round2(offset), cross: round2(cross), toFace, slotU: round2(slotU), slotV: round2(slotV) };
+}
+
+function scoreCanonicalDisplayPose(transformedSide, endStartLen, endEndLen, flip = false, k = 0) {
+  const faceOrder = ['A', 'B', 'C', 'D'];
+  const counts = { A: 0, B: 0, C: 0, D: 0 };
+  for (const sf of transformedSide) counts[sf.face] = (counts[sf.face] || 0) + 1;
+  // Prefer maximum holes on A face (0°), then B (90°), then C (180°), then D (270°),
+  // then start-end tap presence on left side, then preserve original orientation (flip=false, k=0).
+  return [
+    -counts.A,
+    -counts.B,
+    -counts.C,
+    -counts.D,
+    endStartLen > 0 ? 0 : 1,
+    endEndLen > 0 ? 0 : 1,
+    flip ? 1 : 0,
+    k === 0 ? 0 : k,
+    ...faceOrder.map((f) => -counts[f]),
+  ];
+}
+
+function compareScoreArrays(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av - bv;
+  }
+  return 0;
+}
+
+/**
+ * Normalize a profile entry's machining geometry into its canonical rigid-body pose
+ * (strictly proper 3D rotations det = +1: 8 poses for square, 4 poses for rectangular; NO mirror!).
+ * Returns { signature, pose: { flip, k }, end_features, side_features }.
+ */
+export function normalizeProfileMachining(profileEntry) {
   const sectionW = Number(profileEntry.section_w);
   const sectionH = Number(profileEntry.section_h);
   const lengthMm = Number(profileEntry.length_mm);
   const isSquare = Math.abs(sectionW - sectionH) < 1e-3;
   const rotSteps = isSquare ? [0, 1, 2, 3] : [0, 2];
 
-  const endStart = profileEntry.end_features.start;
-  const endEnd = profileEntry.end_features.end;
-  const sideFeatures = profileEntry.side_features;
+  const endStart = profileEntry.end_features.start || [];
+  const endEnd = profileEntry.end_features.end || [];
+  const sideFeatures = profileEntry.side_features || [];
 
-  const candidates = [];
+  let bestSig = null;
+  let bestDisplay = null;
+
   for (const flip of [false, true]) {
     for (const k of rotSteps) {
       const sFeats = computeEndTapSignatureItems(flip ? endEnd : endStart, flip, k);
       const eFeats = computeEndTapSignatureItems(flip ? endStart : endEnd, flip, k);
 
       const transformed = sideFeatures.map((sf) => {
-        let face = sf.face;
-        let offset = Number(sf.offset_mm);
-        let cross = Number(sf.cross_offset_mm || 0);
-        let toFace = sf.through_to_face || '';
-
-        if (flip) {
-          offset = lengthMm - offset;
-          const [nf, s1] = FLIP_Z180[face];
-          face = nf;
-          cross *= s1;
-          if (FLIP_Z180[toFace]) toFace = FLIP_Z180[toFace][0];
-        }
-        const [rf, rc] = applyRotY(face, cross, k);
-        face = rf;
-        cross = rc;
-        if (ROT_Y90[toFace]) toFace = applyRotY(toFace, 0, k)[0];
-
-        return [face, round2(offset), round2(cross), sf.op_type, toFace];
+        const t = transformSideFeature(sf, lengthMm, flip, k);
+        return [t.face, t.offset, t.cross, sf.op_type, t.toFace];
       });
 
       transformed.sort((a, b) => {
@@ -199,7 +315,7 @@ export function computeCanonicalSignature(profileEntry) {
         return 0;
       });
 
-      // Match Python json.dumps(..., sort_keys=True) key order: e, f, h, l, s, t, w
+      // Match canonical key order: e, f, h, l, s, t, w
       const payload = {
         e: eFeats,
         f: transformed,
@@ -209,11 +325,83 @@ export function computeCanonicalSignature(profileEntry) {
         t: profileEntry.profile_type,
         w: round2(sectionW),
       };
-      candidates.push(JSON.stringify(payload));
+      const sigStr = JSON.stringify(payload);
+      if (bestSig === null || sigStr < bestSig) bestSig = sigStr;
+
+      // Best human-readable display pose for shop-floor diagrams:
+      // most holes on A面 (0°), then B面 (90°), keeping full rigid-body consistency!
+      const dispScore = scoreCanonicalDisplayPose(
+        transformed.map((t) => ({ face: t[0] })),
+        sFeats.length,
+        eFeats.length,
+        flip,
+        k
+      );
+      if (
+        bestDisplay === null ||
+        compareScoreArrays(dispScore, bestDisplay.score) < 0 ||
+        (compareScoreArrays(dispScore, bestDisplay.score) === 0 && sigStr < bestDisplay.sig)
+      ) {
+        bestDisplay = { flip, k, score: dispScore, sig: sigStr };
+      }
     }
   }
-  candidates.sort();
-  return candidates[0];
+
+  const { flip, k } = bestDisplay;
+  const mapEndTap = (tap) => {
+    let u = Number(tap.slot_u_mm || 0);
+    let v = Number(tap.slot_v_mm || 0);
+    if (flip) u = -u;
+    const steps = k % 4;
+    for (let i = 0; i < steps; i++) {
+      const nu = v;
+      const nv = -u;
+      u = nu;
+      v = nv;
+    }
+    const majorCross = sectionH >= sectionW ? v : u;
+    return {
+      ...deepClone(tap),
+      slot_u_mm: round2(u),
+      slot_v_mm: round2(v),
+      cross_offset_mm: round2(majorCross),
+    };
+  };
+
+  const normStart = (flip ? endEnd : endStart).map(mapEndTap);
+  const normEnd = (flip ? endStart : endEnd).map(mapEndTap);
+  const normSide = sideFeatures.map((sf) => {
+    const t = transformSideFeature(sf, lengthMm, flip, k);
+    const [nearestEnd, nearestDist] = nearestEndInfo(t.offset, lengthMm);
+    const clone = deepClone(sf);
+    clone.face = t.face;
+    clone.angle_deg = FACE_ANGLE_DEG[t.face];
+    clone.offset_mm = t.offset;
+    clone.cross_offset_mm = t.cross;
+    clone.through_to_face = t.toFace || null;
+    clone.nearest_end = nearestEnd;
+    clone.nearest_end_dist_mm = nearestDist;
+    clone.signed_dist_mm = computeSignedDistMm(t.offset, lengthMm);
+    if (clone.slot_u_mm !== undefined) clone.slot_u_mm = t.slotU;
+    if (clone.slot_v_mm !== undefined) clone.slot_v_mm = t.slotV;
+    return clone;
+  });
+  normSide.sort((a, b) => {
+    if (a.face !== b.face) return a.face.localeCompare(b.face);
+    if (a.offset_mm !== b.offset_mm) return a.offset_mm - b.offset_mm;
+    return String(a.source || '').localeCompare(String(b.source || ''));
+  });
+
+  return {
+    signature: bestSig,
+    pose: { flip, rot_y_steps: k },
+    end_features: { start: normStart, end: normEnd },
+    side_features: normSide,
+  };
+}
+
+export function computeCanonicalSignature(profileEntry) {
+  return normalizeProfileMachining(profileEntry).signature;
 }
 
 function nearestEndInfo(offsetMm, lengthMm) {
@@ -228,9 +416,11 @@ function makeSideFeature({ face, offsetMm, lengthMm, crossOffsetMm, opType, para
   const [nearestEnd, nearestDist] = nearestEndInfo(off, lengthMm);
   return {
     face,
+    angle_deg: FACE_ANGLE_DEG[face] ?? 0,
     offset_mm: off,
     nearest_end: nearestEnd,
     nearest_end_dist_mm: nearestDist,
+    signed_dist_mm: computeSignedDistMm(off, lengthMm),
     cross_offset_mm: round2(crossOffsetMm),
     op_type: opType,
     through_to_face: throughToFace,
@@ -473,7 +663,7 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
         const entry = profileMachining[dstId];
         const params = deepClone(dstRules[opType] || {});
         const dstLen = Number(dstP.length_mm);
-        const dstFace = String(joint.dst_face);
+        let dstFace = resolveFaceFromNormal(dstP, joint.normal_xyz) || String(joint.dst_face);
         const dstOffset = Number(joint.dst_offset_mm);
         const dstCross = Number(joint.dst_cross_offset_mm || 0);
 
@@ -631,8 +821,11 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
     if (!hasTap && !hasSide) continue;
     const sig = pdata.canonical_signature;
     if (!machMap.has(sig)) {
+      const normalized = normalizeProfileMachining(pdata);
       machMap.set(sig, {
         canonical_signature: sig,
+        canonical_pose: normalized.pose,
+        face_meta: getProfileFaceMeta(pdata.section_w, pdata.section_h),
         profile_type: pdata.profile_type,
         section_w: pdata.section_w,
         section_h: pdata.section_h,
@@ -640,8 +833,8 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
         per_set_qty: 0,
         sample_profile_id: pid,
         profile_ids: [],
-        end_features: deepClone(pdata.end_features),
-        side_features: deepClone(pdata.side_features),
+        end_features: normalized.end_features,
+        side_features: normalized.side_features,
       });
     }
     machMap.get(sig).per_set_qty += 1;
