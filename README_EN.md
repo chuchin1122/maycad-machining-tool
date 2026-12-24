@@ -1,35 +1,57 @@
-# MayCAD Aluminum Extrusion Machining & Cut-List Tool
+# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.0.0)
 
 [简体中文](./README.md)
 
-A **100% pure-frontend static web app** for importing MayCAD `.scene` files, annotating 3D machining processes, generating A4 cut-list & machining sheets, and exporting customer-facing assembly dimension diagrams.
+A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD `.scene` files, annotating 3D machining processes, generating 4-face-expanded A4 cut-list & machining sheets, creating IKEA/LEGO-style subassembly manuals, and sharing an extensible installation guide video library.
 
-- **Zero Backend Required**: Parses XML/JSON, detects joints, compiles machining features, and exports files directly in the browser.
-- **Privacy First**: Customer `.scene` drawings and `.project.json` files stay strictly local in browser memory—nothing is ever uploaded to a server.
-- **Zero External CDN Dependencies**: `Three.js`, `OrbitControls`, and `SheetJS (xlsx)` are vendored locally inside `frontend/vendor/` for instant offline/domestic loading.
+- **Live App**: https://maycad-machining-tool.pages.dev/
+- **Guide Library**: https://maycad-machining-tool.pages.dev/guide.html
+- **Zero Backend Required**: Parses XML/JSON, detects joints, compiles machining features, plans assemblies, and exports files entirely in the browser.
+- **Privacy First**: All `.scene` drawings and `.mctool` project files stay strictly local in browser memory—nothing is ever uploaded to any server.
+- **Zero External CDN Dependencies**: `Three.js`, `OrbitControls`, and `SheetJS (xlsx)` are vendored locally inside `frontend/vendor/` for instant offline loading.
 
 ---
 
-## Key Features
+## Key Features (v2.0.0)
 
 - **Multi-Series Parsing & Physics Guards**
-  - Supports `2020 / 3030 / 4040` series extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
-  - Strict isolation for mixed-series frames (cut list, machining groups, and hardware specs never merge across different profile types); clean prefix-free display for single-series frames.
-  - Pure geometric end-to-face joint detection (`0.5mm` tolerance), anti-occlusion ray checking (prevents drilling through an intervening profile), and single-end uniqueness deduplication.
+  - Supports `2020 / 2040 / 3030 / 3060 / 4040 / 4080` extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
+  - Strict isolation for mixed-series frames; multi-slot rectangular profiles split end contacts into independent per-slot joint nodes.
+  - Pure geometric end-to-face joint detection (`0.5mm` tolerance) with anti-occlusion checks and single-end deduplication.
 - **Interactive 3D Process Annotation**
-  - Three machining processes: **Countersunk Long Screw** (blue 3D socket-cap bolt), **Through Short Screw + Elastic Fastener** (orange 3D button-head bolt + clip), and **Double Whistle Hole + Connector** (paired green torus rings with one-click `A+C / B+D` rotation toggle).
+  - Three core processes: **Countersunk Long Screw (`A`)**, **Through Short Screw + Elastic Fastener (`B`)**, and **Whistle Connector (`C1` single-face / `C2` double-face)** with `A+C / B+D` and face-count toggles.
   - Automatic occlusion detection with local X-Ray rendering for inner/cross joints.
-  - MayCAD-style mouse bindings (Right-drag: Rotate, Wheel: Zoom, Middle-drag: Pan, Left-click: Select/Paint), Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), manual holes, and timestamped `.project.json` save/load.
-- **A4 Cut-List & Machining Sheet (PDF / PNG / Excel)**
-  - Rendered as a **self-contained pure-vector A4 SVG** with `cm / mm` toggle and an embedded clean 3D frame snapshot.
-  - Automatic compact layout & multi-page A4 continuation for large orders (zero blank trailing pages).
-  - One-click export to **Print/PDF**, **high-res PNG (2.5×)**, and **Excel (`.xlsx`)**.
+  - MayCAD-style mouse bindings (Right-drag: Rotate, Wheel: Zoom, Middle-drag: Pan, Left-click: Select/Paint), Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), and manual holes.
+- **Dedicated Single-File Project Format (`.mctool`)**
+  - Bundles the raw `.scene` (byte-lossless UTF-8 BOM & LF/CRLF preservation) together with all annotations, manual holes, assembly overrides, and BOM settings into a single `.mctool` file.
+  - Fully backward compatible with `v2.0.0-beta.6 ~ beta.10` `.mctool` bundles; includes an optional **sanitization** checkbox to strip customer name, date, and internal spare quantities before external sharing.
+  - **Export Raw `.scene` (`导出原始 .scene`)**: Byte-exact restoration for round-tripping back to desktop MayCAD.
+  - **Sync Modified `.scene` (`改图同步（保留标注）`)**: Re-imports a revised `.scene` from MayCAD and uses per-profile geometry fingerprints to keep unchanged annotations, flag modified profiles for review, clean removed joints, and display a clear migration summary.
+- **A4 Cut-List & Machining Sheet (4-Face Expansion + Smart Distances)**
+  - Self-contained pure-vector A4 SVG with `cm / mm` switching, per-spec grouped subtotals, and an embedded clean 3D frame snapshot.
+  - Multi-face machined parts expand vertically per physical face (`A / B / C / D`) with a proportional left-end cross-section flip icon (`左端视 ↻`). Strict **zero-drop** nearest-end signed distance labels (positive = from left end, negative = from right end) with multi-tier anti-overlap leaders and dynamic exact-height A4 pagination.
+  - Exports **Print/PDF**, **high-res PNG (2.5×)**, and **Excel (`.xlsx`)**.
+- **Physics-Driven Subassembly Engine & Minimalist Assembly Manual**
+  - Enforces physical DAG ordering: **`B` short → `A` long**, **`A` long → `C1/C2` whistle** (one-way, zero false cycles), and series-specific whistle nuts: **`30`-series (`3030/3060`) post-insert nuts (no end-entry lock)** vs **`20 / 40`-series preloaded nuts (must slide in before both ends close)**.
+  - Automatically peels end-cap side frames and bridge mullions into standalone **`subassembly`** and **`merge`** steps with zero empty steps, zero floating parts, and zero duplicate part counting on pre-assembled merges (`loose_new_profile_ids` vs `highlight_profile_ids`).
+  - Tight local camera framing for standalone subassemblies, dual-layer vector callouts (part circles + rounded-square `[A]/[B]/[C1]/[C2]` badges), and dynamic offline vector QR codes linking directly to process videos.
+  - Strictly aluminum-only manual (part numbers 100% synced with the cut-list sheet; zero hardware quantities, customer names, dates, or order metadata).
+- **Extensible Installation Guide Library (`guide.html`)**
+  - Accessible directly from the topbar and mobile menu (`说明书库`, opens in a new tab without disturbing the active 3D scene).
+  - Dual-mode page (searchable/filterable catalog + video detail view with scrollable capsule switcher), preloaded with 4 compact MP4 guides (`A / B / C1 / C2`, ~216 KB total, loaded on demand rather than precached in the Service Worker), plus one-click public URL sharing.
+  - Add future accessories (brackets, hinges, casters, etc.) simply by placing an `.mp4` in `frontend/assets/guides/` and adding one entry to `frontend/core/guide_catalog.js`.
 - **Customer Assembly Dimension Diagram**
-  - Clean white-background frame mode with free camera orbiting, **`Length / Index`** label modes, `cm / mm` units, and `S / M / L` badge sizes.
-  - Real-time 2D projection with lightweight collision avoidance and leader lines; one-click PNG export.
-- **Local-First Workflow**
-  - Open or drag-and-drop `.scene` / `.project.json` files directly onto the viewport.
-  - Browser `localStorage` caches the **10 most recently opened files** with per-item deletion and clear-all support.
+  - Clean white-background frame view with free orbiting, **`Length / Index`** modes, `cm / mm` units, `XS / S / M / L` badge sizes, preview modal, copy image, PNG download, and landscape Print/PDF.
+- **Local-First Caching**
+  - Open (`打开工程 (.mctool)` / `打开文件`) or drag-and-drop `.mctool` / `.scene` files onto the viewport. `localStorage` caches the 10 most recent files with automatic raw-source restoration and zero-loss source re-attach fallback if an older cache lacks raw `.scene` text.
+
+---
+
+## Roadmap
+
+- **Phase 1 (Completed)**: Physical DAG assembly engine & 3D step-by-step preview.
+- **Phase 2 (Completed, v2.0.0)**: Standalone subassembly manual, real video guides & extensible guide library, 4-face machining diagrams, single-file `.mctool` format & modified-scene sync.
+- **Phase 3 (Planned / On Hold)**: 3D exploded fly-in animation & GIF/video export.
 
 ---
 
@@ -60,14 +82,15 @@ Or download the repository as a ZIP archive and extract it locally.
 - **VS Code**: Install the `Live Server` extension, right-click `frontend/index.html`, and choose **`Open with Live Server`**.
 
 ### 4. Access & Troubleshooting
-- Open **`http://127.0.0.1:8251`** in your browser (Live Server opens its own assigned URL automatically).
+- Main app: **`http://127.0.0.1:8251`** (Live Server opens its own assigned URL automatically).
+- Guide library: **`http://127.0.0.1:8251/guide.html`** (share links and QR codes automatically point to `https://maycad-machining-tool.pages.dev/guide.html`).
 - If port `8251` is already in use, replace `8251` with any free port (e.g. `8252`) in the command or `preview.bat`.
 
 ---
 
 ## Static Deployment
 
-Deploy directly to **Tencent Cloud EdgeOne Pages**, **Cloudflare Pages**, or **GitHub Pages**:
+Deploy directly to **Cloudflare Pages**, **Tencent Cloud EdgeOne Pages**, or **GitHub Pages**:
 
 - **Build Command**: *(leave empty)*
 - **Output Directory**: `frontend`
@@ -79,26 +102,31 @@ Deploy directly to **Tencent Cloud EdgeOne Pages**, **Cloudflare Pages**, or **G
 ```text
 maycad-machining-tool/
 ├── .gitignore
-├── preview.bat            # Windows one-click local preview launcher
+├── preview.bat                # Windows one-click local preview launcher
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # App entry (local importmap)
-    ├── style.css              # UI & @media print styles
-    ├── app.js                 # 3D viewer, brush tools, assembly mode & state
-    ├── sheet_renderer.js      # Pure-vector A4 SVG renderer & pagination
+    ├── index.html             # Main app entry (v2.0.0, local importmap)
+    ├── guide.html             # Extensible installation guide library
+    ├── style.css              # UI, mobile bottom sheets & @media print styles
+    ├── manifest.json          # PWA manifest
+    ├── sw.js                  # Service Worker (MP4s loaded on demand)
+    ├── app.js                 # 3D viewer, annotations, .mctool & preview
+    ├── sheet_renderer.js      # 4-face A4 cut-list/machining SVG renderer
+    ├── manual_renderer.js     # Minimalist subassembly manual SVG + QR codes
+    ├── assets/guides/         # 4 process demo videos (A/B/C1/C2 .mp4 + README)
     ├── core/
     │   ├── constants.js       # Coordinate system, face codes & tolerances
     │   ├── rules.js           # Inlined machining rules & default hardware
     │   ├── scene_parser.js    # MayCAD .scene parser (DOMParser + JSON)
-    │   ├── joint_detector.js  # Pure geometric joint detection & dedup
-    │   ├── compiler.js        # Machining compiler, SO(3) grouping & conflicts
+    │   ├── joint_detector.js  # Pure geometric joint detection & slot splitting
+    │   ├── compiler.js        # 4-face mapping, SO(3) rigid grouping & distances
+    │   ├── assembly_engine.js # Physics DAG, 30/20·40 nut rule & subassemblies
+    │   ├── project_bundle.js  # .mctool container, BOM/EOL lossless & sync
+    │   ├── guide_catalog.js   # Single source of truth for guide library
+    │   ├── qrcode_svg.js      # Offline pure-vector QR Code SVG encoder (ECC M)
     │   └── excel_exporter.js  # Client-side Excel (.xlsx) exporter
-    ├── samples/
-    │   └── sample-*.scene     # 5 built-in demo scenes (2020/3030/4040 & mixed)
-    └── vendor/
-        ├── three.module.js    # Three.js (0.188.0)
-        ├── three.core.js
-        ├── OrbitControls.js
-        └── xlsx.full.min.js   # SheetJS (0.18.5)
+    ├── icons/                 # PWA icons (192×192 / 512×512)
+    ├── samples/               # 5 built-in demo scenes (2020/3030/4040 & mixed)
+    └── vendor/                # Vendored libs (Three.js / OrbitControls / SheetJS)
 ```
