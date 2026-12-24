@@ -925,6 +925,30 @@ export function computeExplodedOffsets(plan, model, joints = [], annotations = {
       }
     }
 
+    // Center-symmetric explode along upAxis for vertical-stack components ONLY:
+    // Purely horizontal side/end-cap subassemblies (e.g. left/right frames with horiz != 0
+    // and up == 0) stay strictly at dy = 0 (vertically centered on the rack midpoint).
+    const h1 = (upIdx + 1) % 3;
+    const h2 = (upIdx + 2) % 3;
+    const isPureHorizSide = (v) =>
+      Math.abs(v[upIdx]) <= 0.5 && (Math.abs(v[h1]) > 0.5 || Math.abs(v[h2]) > 0.5);
+
+    let minUp = Infinity;
+    let maxUp = -Infinity;
+    for (const v of stage1Full.values()) {
+      if (isPureHorizSide(v)) continue;
+      if (v[upIdx] < minUp) minUp = v[upIdx];
+      if (v[upIdx] > maxUp) maxUp = v[upIdx];
+    }
+    if (Number.isFinite(minUp) && Number.isFinite(maxUp) && (maxUp - minUp) > 0.5) {
+      const midUp = (minUp + maxUp) * 0.5;
+      for (const [k, v] of stage1Full.entries()) {
+        if (isPureHorizSide(v)) continue;
+        v[upIdx] = cleanZero(v[upIdx] - midUp);
+        stage1Full.set(k, v);
+      }
+    }
+
     // Stage 2: subtle internal single-bar separation within each standalone subassembly
     const internalScale = 0.45;
     for (const st of subSteps) {
@@ -959,22 +983,6 @@ export function computeExplodedOffsets(plan, model, joints = [], annotations = {
       const k = String(p.id);
       const v1 = stage1Full.get(k) || [0, 0, 0];
       result.set(k, [round2(v1[0] * pAll), round2(v1[1] * pAll), round2(v1[2] * pAll)]);
-    }
-  }
-
-  // Center-symmetric explode along upAxis: middle stays stationary,
-  // upper subassemblies expand upward and lower subassemblies expand downward.
-  let minUp = Infinity;
-  let maxUp = -Infinity;
-  for (const v of result.values()) {
-    if (v[upIdx] < minUp) minUp = v[upIdx];
-    if (v[upIdx] > maxUp) maxUp = v[upIdx];
-  }
-  if (Number.isFinite(minUp) && Number.isFinite(maxUp) && (minUp !== 0 || maxUp !== 0)) {
-    const midUp = (minUp + maxUp) * 0.5;
-    for (const [k, v] of result.entries()) {
-      v[upIdx] = round2(v[upIdx] - midUp);
-      result.set(k, v);
     }
   }
 
