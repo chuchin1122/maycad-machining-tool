@@ -16,6 +16,7 @@ import {
   easeOutCubic,
   layoutCalloutBadges2D,
   computeCalloutFadeAlpha,
+  computeExplodedOffsets,
 } from './core/assembly_animator.js';
 import { computeDimensionBounds, formatDimensionValue } from './core/dimension_bounds.js';
 import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
@@ -119,6 +120,9 @@ const btnStepPlay = document.getElementById('btnStepPlay');
 const btnStepReplay = document.getElementById('btnStepReplay');
 const btnStepNext = document.getElementById('btnStepNext');
 const btnExportAnimVideo = document.getElementById('btnExportAnimVideo');
+const previewExplodeSliderEl = document.getElementById('previewExplodeSlider');
+const previewExplodeValueEl = document.getElementById('previewExplodeValue');
+const btnExportExplodedPng = document.getElementById('btnExportExplodedPng');
 const previewStepLabelEl = document.getElementById('previewStepLabel');
 const previewStepSliderEl = document.getElementById('previewStepSlider');
 const chkUpcomingWireframeEl = document.getElementById('chkUpcomingWireframe');
@@ -282,6 +286,7 @@ let previewAnimPhase = 'hold';
 let previewAnimFlyProgress = 1;
 let previewCalloutAlpha = 1;
 let previewCalloutFadeStartMs = 0;
+let previewExplodeFactor = 0; // 0..1
 let previewCamAnim = null;
 let previewActiveRecorder = null;
 let previewRecordCancelRequested = false;
@@ -1360,6 +1365,36 @@ function updateStartMarker() {
 }
 
 function updateProfileMaterials() {
+  if (previewMode && previewExplodeFactor > 0) {
+    // Exploded view: all profiles crisp solid natural aluminum (no highlight / no wireframe)
+    for (const m of profileMeshes) {
+      m.visible = true;
+      m.material.visible = true;
+      m.material.color.setHex(COLORS.profileDefault);
+      m.material.transparent = false;
+      m.material.opacity = 1.0;
+      m.material.depthWrite = true;
+      m.material.needsUpdate = true;
+      m.children.forEach((child) => {
+        if (child.userData?.isSlotStrips) {
+          child.visible = true;
+          child.children.forEach((strip) => {
+            if (strip.material) {
+              strip.material.transparent = false;
+              strip.material.opacity = 1.0;
+              strip.material.depthWrite = true;
+            }
+          });
+        } else if (child.material) {
+          child.visible = true;
+          child.material.color.setHex(COLORS.edgeDefault);
+          child.material.transparent = false;
+          child.material.opacity = 0.95;
+        }
+      });
+    }
+    return;
+  }
   if (previewMode && assemblyPlan?.steps?.length) {
     const steps = assemblyPlan.steps;
     const curStep = steps[Math.min(previewStepIdx, steps.length - 1)];
@@ -4677,8 +4712,142 @@ function stepPreviewAnimationLoop(nowMs) {
   }
 }
 
+function syncExplodeControlsUi() {
+  const pct = Math.round(previewExplodeFactor * 100);
+  if (previewExplodeSliderEl) previewExplodeSliderEl.value = String(pct);
+  if (previewExplodeValueEl) previewExplodeValueEl.textContent = `${pct}%`;
+  const rec = previewAnimMode === 'recording';
+  if (previewExplodeSliderEl) previewExplodeSliderEl.disabled = rec;
+  if (previewExplodeValueEl) previewExplodeValueEl.disabled = rec;
+  if (btnExportExplodedPng) btnExportExplodedPng.disabled = rec;
+}
+
+function resetExplodeFactor({ restoreVisuals = true } = {}) {
+  const wasExploded = previewExplodeFactor > 0;
+  previewExplodeFactor = 0;
+  syncExplodeControlsUi();
+  if (wasExploded) {
+    resetAllProfileTransforms();
+    if (restoreVisuals && previewMode) {
+      updateProfileMaterials();
+      rebuildJointAndAnnotationVisuals();
+      annotationsGroup.visible = true;
+      previewCalloutAlpha = 1;
+      previewCalloutFadeStartMs = 0;
+    }
+  }
+}
+
+function applyExplodeFactor(rawFactor) {
+  if (!previewMode || !assemblyPlan || !currentPayload || previewAnimMode === 'recording') return;
+  const factor = Math.max(0, Math.min(1, Number(rawFactor) || 0));
+  previewExplodeFactor = factor;
+  syncExplodeControlsUi();
+
+  if (factor <= 0) {
+    resetAllProfileTransforms();
+    updateProfileMaterials();
+    rebuildJointAndAnnotationVisuals();
+    annotationsGroup.visible = true;
+    previewCalloutFadeStartMs = performance.now();
+    previewCalloutAlpha = 0;
+    return;
+  }
+
+  // Stop any running animation without overwriting our new explode state
+  if (previewAnimMode !== 'idle') {
+    previewAnimMode = 'idle';
+    previewAnimTimeline = null;
+    previewCamAnim = null;
+    if (btnStepPlay) btnStepPlay.textContent = '▶ 播放动画';
+  }
+
+  // Full solid aluminum frame, no floating annotations or 2D callout badges
+  annotationsGroup.visible = false;
+  jointsGroup.visible = false;
+  markerGroup.visible = false;
+  if (assemblyLabelCanvas) {
+    const cctx = assemblyLabelCanvas.getContext('2d');
+    cctx?.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+  }
+  updateProfileMaterials();
+
+  const offsets = computeExplodedOffsets(
+    assemblyPlan,
+    currentPayload.model,
+    currentPayload.joints || [],
+    annotations,
+    factor
+  );
+  for (const m of profileMeshes) {
+    const off = offsets.get(String(m.userData.id)) || [0, 0, 0];
+    applyMeshFlyOffset(m, off[0], off[1], off[2]);
+  }
+}
+
+function exportExplodedPng() {
+  if (!currentPayload || !previewMode || previewAnimMode === 'recording') return;
+  const viewW = Math.max(1, viewportEl.clientWidth);
+  const viewH = Math.max(1, viewportEl.clientHeight);
+  const targetW = Math.max(1280, Math.round(viewW * 1.5));
+  const targetH = Math.round(targetW * (viewH / viewW));
+
+  const prevSize = new THREE.Vector2();
+  renderer.getSize(prevSize);
+  const prevPixelRatio = renderer.getPixelRatio();
+  const prevAspect = camera.aspect;
+  const prevBg = scene.background;
+  const prevGridVis = groundAxesGroup.visible;
+  const prevJointsVis = jointsGroup.visible;
+  const prevAnnVis = annotationsGroup.visible;
+  const prevMarkerVis = markerGroup.visible;
+
+  let dataUrl = '';
+  try {
+    groundAxesGroup.visible = false;
+    jointsGroup.visible = false;
+    annotationsGroup.visible = false;
+    markerGroup.visible = false;
+    scene.background = new THREE.Color(0xffffff);
+    renderer.setPixelRatio(1);
+    renderer.setSize(targetW, targetH, false);
+    camera.aspect = targetW / targetH;
+    camera.updateProjectionMatrix();
+    renderer.render(scene, camera);
+    dataUrl = renderer.domElement.toDataURL('image/png');
+  } catch (err) {
+    showToast(`导出爆炸图失败: ${err.message}`, 3600);
+    return;
+  } finally {
+    renderer.setPixelRatio(prevPixelRatio);
+    renderer.setSize(prevSize.x, prevSize.y, false);
+    camera.aspect = prevAspect;
+    camera.updateProjectionMatrix();
+    scene.background = prevBg;
+    groundAxesGroup.visible = prevGridVis;
+    jointsGroup.visible = prevJointsVis;
+    annotationsGroup.visible = prevAnnVis;
+    markerGroup.visible = prevMarkerVis;
+    renderer.render(scene, camera);
+  }
+
+  if (!dataUrl) return;
+  const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.(scene|mctool)$/i, '');
+  const filename = `${baseName}_爆炸图.png`;
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = filename;
+  a.click();
+  if (previewExplodeFactor <= 0) {
+    showToast(`已导出：${filename}（提示：拖动「爆炸」滑块可展开半成品分层）`, 3600);
+  } else {
+    showToast(`已导出高清爆炸图：${filename}`);
+  }
+}
+
 function startMultiStepAnimation() {
   if (!assemblyPlan?.steps?.length || previewAnimMode === 'recording') return;
+  resetExplodeFactor({ restoreVisuals: false });
   const total = assemblyPlan.steps.length;
   const startIdx = previewStepIdx >= total - 1 ? 0 : previewStepIdx;
   previewAnimTimeline = buildAnimationTimeline(assemblyPlan.steps, { speed: previewAnimSpeed });
@@ -4695,6 +4864,7 @@ function startMultiStepAnimation() {
 
 function replayCurrentStepAnimation() {
   if (!assemblyPlan?.steps?.length || previewAnimMode === 'recording') return;
+  resetExplodeFactor({ restoreVisuals: false });
   const step = assemblyPlan.steps[previewStepIdx];
   if (!step) return;
   previewAnimTimeline = buildAnimationTimeline([step], { speed: previewAnimSpeed });
@@ -4930,6 +5100,7 @@ function renderPreviewCalloutOverlay(nowMs = performance.now()) {
   const h = viewportEl.clientHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   ctx.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+  if (previewExplodeFactor > 0) return;
 
   let alpha = previewCalloutAlpha;
   if (previewAnimMode === 'idle' && previewCalloutFadeStartMs > 0) {
@@ -5082,6 +5253,7 @@ function cleanupVideoRecordingState() {
   if (btnStepReplay) btnStepReplay.disabled = false;
   if (btnStepPrev) btnStepPrev.disabled = previewStepIdx <= 0;
   if (btnStepNext) btnStepNext.disabled = !assemblyPlan || previewStepIdx >= assemblyPlan.steps.length - 1;
+  syncExplodeControlsUi();
   if (previewMode) {
     previewCalloutAlpha = 1;
     previewCalloutFadeStartMs = 0;
@@ -5131,6 +5303,7 @@ function startVideoRecording() {
     return;
   }
   stopPreviewPlayback(true);
+  resetExplodeFactor({ restoreVisuals: true });
 
   const recW = 1280;
   const recH = 720;
@@ -5215,6 +5388,7 @@ function startVideoRecording() {
   if (btnStepReplay) btnStepReplay.disabled = true;
   if (btnStepPrev) btnStepPrev.disabled = true;
   if (btnStepNext) btnStepNext.disabled = true;
+  syncExplodeControlsUi();
 
   enterStepForAnim(0, performance.now(), { instantCamera: true });
   previewCalloutAlpha = 0;
@@ -5289,6 +5463,7 @@ function syncPreviewBar() {
 
 function gotoPreviewStep(idx) {
   if (!assemblyPlan || !assemblyPlan.steps.length) return;
+  resetExplodeFactor({ restoreVisuals: false });
   resetAllProfileTransforms();
   previewStepIdx = Math.max(0, Math.min(assemblyPlan.steps.length - 1, idx));
   previewAnimStepIdx = previewStepIdx;
@@ -5324,9 +5499,11 @@ function enterPreviewMode() {
   recomputeAssemblyPlan(false);
   previewStepIdx = 0;
   previewAnimStepIdx = 0;
+  previewExplodeFactor = 0;
   previewCalloutFadeStartMs = performance.now();
   previewCalloutAlpha = 0;
   syncPreviewBar();
+  syncExplodeControlsUi();
   if (previewBarEl) previewBarEl.classList.remove('hidden');
   if (btnPreviewMode) btnPreviewMode.classList.add('active');
   if (btnMobileBrushFab) btnMobileBrushFab.classList.add('hidden');
@@ -5340,6 +5517,7 @@ function enterPreviewMode() {
 function exitPreviewMode() {
   if (!previewMode) return;
   stopPreviewPlayback();
+  resetExplodeFactor({ restoreVisuals: false });
   previewMode = false;
   previewCalloutFadeStartMs = 0;
   previewCalloutAlpha = 0;
@@ -5953,6 +6131,24 @@ if (btnStepReplay) {
 if (btnExportAnimVideo) {
   btnExportAnimVideo.addEventListener('click', () => {
     startVideoRecording();
+  });
+}
+if (previewExplodeSliderEl) {
+  previewExplodeSliderEl.addEventListener('input', () => {
+    applyExplodeFactor(Number(previewExplodeSliderEl.value) / 100);
+  });
+  previewExplodeSliderEl.addEventListener('dblclick', () => {
+    applyExplodeFactor(0);
+  });
+}
+if (previewExplodeValueEl) {
+  previewExplodeValueEl.addEventListener('click', () => {
+    applyExplodeFactor(0);
+  });
+}
+if (btnExportExplodedPng) {
+  btnExportExplodedPng.addEventListener('click', () => {
+    exportExplodedPng();
   });
 }
 if (previewBarEl) {

@@ -806,3 +806,176 @@ export function buildAnimationTimeline(steps, options = {}) {
   };
   return timeline;
 }
+
+/**
+ * Compute continuous two-stage hierarchical exploded offsets [dx, dy, dz] (mm)
+ * for every profile in the frame.
+ *
+ * - factor <= 0: strictly [0, 0, 0] for every profile.
+ * - Stage 1 (0 < factor <= 0.6): rigid subassembly layer expansion driven by merge steps.
+ *   All members of each independent subassembly share 100% identical displacement vectors.
+ *   Stacked sandwich merges accumulate monotonically without crossing/colliding layers.
+ * - Stage 2 (0.6 < factor <= 1.0): subtle internal single-bar separation within each
+ *   subassembly (factor 0.45) strictly along screw installation axes.
+ * - Single-frame models with no merge steps smoothly expand bars across [0, 1].
+ * - Ground anti-penetration: applies minimal uniform +upAxis lift if any offset is negative.
+ */
+export function computeExplodedOffsets(plan, model, joints = [], annotations = {}, factor = 0) {
+  const result = new Map();
+  const profiles = model?.profiles || [];
+  for (const p of profiles) {
+    result.set(String(p.id), [0, 0, 0]);
+  }
+  const f = clamp(factor, 0, 1);
+  if (!profiles.length || !plan?.steps?.length || f <= 0) {
+    return result;
+  }
+
+  const profilesById = new Map(profiles.map((p) => [String(p.id), p]));
+  const upIdx = pickUpAxisIndex(model);
+  const steps = plan.steps;
+  const mergeSteps = steps.filter((s) => (s.step_kind || s.kind) === 'merge');
+  const subSteps = steps.filter((s) => (s.step_kind || s.kind) !== 'merge');
+
+  const explodeOpts = {
+    subassemblies: plan.subassemblies,
+    allSteps: steps,
+    joints: Array.isArray(joints) ? joints : [],
+    annotations: annotations || {},
+    diagFactor: 0.22,
+    minDistMm: 140,
+    maxDistMm: 360,
+  };
+
+  const addVec = (map, pid, delta) => {
+    const k = String(pid);
+    const prev = map.get(k) || [0, 0, 0];
+    map.set(k, [
+      cleanZero(prev[0] + (delta[0] || 0)),
+      cleanZero(prev[1] + (delta[1] || 0)),
+      cleanZero(prev[2] + (delta[2] || 0)),
+    ]);
+  };
+
+  const stage1Full = new Map();
+  const stage2Full = new Map();
+  for (const p of profiles) {
+    stage1Full.set(String(p.id), [0, 0, 0]);
+    stage2Full.set(String(p.id), [0, 0, 0]);
+  }
+
+  if (mergeSteps.length > 0) {
+    // Stage 1: accumulate merge layers in topological order so stacked sandwich tiers
+    // preserve strict monotonic spacing and 100% rigid subassembly consistency.
+    for (const st of mergeSteps) {
+      const stepOff = computeStepFlyInOffsets(st, model, explodeOpts);
+      if (stepOff.size === 0) continue;
+
+      const existingIds = (st.existing_profile_ids || []).map(String);
+      const highlightIds = (st.highlight_profile_ids || st.new_profile_ids || st.profile_ids || []).map(String);
+      const looseSet = new Set(
+        (Array.isArray(st.loose_new_profile_ids) ? st.loose_new_profile_ids : highlightIds).map(String)
+      );
+      const looseIds = highlightIds.filter((id) => looseSet.has(id));
+      const allZeroExisting = existingIds.filter((id) => {
+        const v = stepOff.get(id);
+        return !v || (v[0] === 0 && v[1] === 0 && v[2] === 0);
+      });
+
+      // Detect whether this merge step is a positive-axis sandwich stack
+      let stackAxis = -1;
+      let sampleLooseVal = 0;
+      if (looseIds.length > 0 && allZeroExisting.length > 0) {
+        const firstLooseVec = stepOff.get(looseIds[0]);
+        if (firstLooseVec) {
+          const dom = dominantAxisIndex(firstLooseVec, -1);
+          if (dom >= 0 && firstLooseVec[dom] > 0) {
+            const allSamePositive = Array.from(stepOff.values()).every(
+              (v) => v[dom] > 0 && v[(dom + 1) % 3] === 0 && v[(dom + 2) % 3] === 0
+            );
+            if (allSamePositive) {
+              stackAxis = dom;
+              sampleLooseVal = firstLooseVec[dom];
+            }
+          }
+        }
+      }
+
+      if (stackAxis >= 0) {
+        const baseMaxShift = allZeroExisting.reduce(
+          (mx, id) => Math.max(mx, (stage1Full.get(id)?.[stackAxis]) || 0),
+          0
+        );
+        if (baseMaxShift > 0) {
+          // Shift bridge columns and upper core uniformly above the already-expanded base tier
+          const looseDelta = [0, 0, 0];
+          looseDelta[stackAxis] = baseMaxShift + sampleLooseVal * 0.8;
+          const upperDelta = [0, 0, 0];
+          upperDelta[stackAxis] = baseMaxShift + sampleLooseVal * 1.6;
+          for (const [pid, v] of stepOff.entries()) {
+            if (looseSet.has(pid)) addVec(stage1Full, pid, looseDelta);
+            else if (v[stackAxis] > 0) addVec(stage1Full, pid, upperDelta);
+          }
+          continue;
+        }
+      }
+
+      for (const [pid, v] of stepOff.entries()) {
+        addVec(stage1Full, pid, v);
+      }
+    }
+
+    // Stage 2: subtle internal single-bar separation within each standalone subassembly
+    const internalScale = 0.45;
+    for (const st of subSteps) {
+      const subOff = computeStepFlyInOffsets(st, model, explodeOpts);
+      for (const [pid, v] of subOff.entries()) {
+        addVec(stage2Full, pid, scale3(v, internalScale));
+      }
+    }
+
+    const p1 = clamp(f / 0.6, 0, 1);
+    const p2 = clamp((f - 0.6) / 0.4, 0, 1);
+    for (const p of profiles) {
+      const k = String(p.id);
+      const v1 = stage1Full.get(k) || [0, 0, 0];
+      const v2 = stage2Full.get(k) || [0, 0, 0];
+      result.set(k, [
+        round2(v1[0] * p1 + v2[0] * p2),
+        round2(v1[1] * p1 + v2[1] * p2),
+        round2(v1[2] * p1 + v2[2] * p2),
+      ]);
+    }
+  } else {
+    // Simple single-frame model with no merge steps: expand smoothly across [0, 1]
+    for (const st of subSteps) {
+      const subOff = computeStepFlyInOffsets(st, model, explodeOpts);
+      for (const [pid, v] of subOff.entries()) {
+        addVec(stage1Full, pid, v);
+      }
+    }
+    const pAll = clamp(f, 0, 1);
+    for (const p of profiles) {
+      const k = String(p.id);
+      const v1 = stage1Full.get(k) || [0, 0, 0];
+      result.set(k, [round2(v1[0] * pAll), round2(v1[1] * pAll), round2(v1[2] * pAll)]);
+    }
+  }
+
+  // Uniform minimal up-axis lift if any profile dips below floor level
+  let minUp = 0;
+  for (const v of result.values()) {
+    if (v[upIdx] < minUp) minUp = v[upIdx];
+  }
+  if (minUp < 0) {
+    const lift = -minUp;
+    for (const [k, v] of result.entries()) {
+      v[upIdx] = round2(v[upIdx] + lift);
+      result.set(k, v);
+    }
+  }
+
+  // Keep reference clean (unused helper avoided if profilesById not needed)
+  void profilesById;
+  return result;
+}
