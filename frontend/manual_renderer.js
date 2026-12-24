@@ -305,20 +305,46 @@ function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBa
 function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, cardW, cardH) {
   let s = `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>`;
 
+  const stepKind = step.step_kind || step.kind || 'subassembly';
+  const isMerge = stepKind === 'merge';
+  const isStandaloneSub = stepKind === 'subassembly';
+  const mergedList = Array.isArray(step.merged_subassemblies) ? step.merged_subassemblies.filter(Boolean) : [];
+  const headerH = isMerge && mergedList.length ? 48 : 40;
+  const titleY = isMerge && mergedList.length ? cardY + 18 : cardY + 20;
+
   // Step title header
-  s += `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="40" rx="10" fill="#f8fafc"/>`;
-  s += `<rect x="${cardX}" y="${cardY + 26}" width="${cardW}" height="14" fill="#f8fafc"/>`;
-  s += `<line x1="${cardX}" y1="${cardY + 40}" x2="${cardX + cardW}" y2="${cardY + 40}" stroke="#cbd5e1" stroke-width="1"/>`;
-  s += `<circle cx="${cardX + 26}" cy="${cardY + 20}" r="12" fill="#2563eb"/>`;
-  s += `<text x="${cardX + 26}" y="${cardY + 20}" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="800" fill="#ffffff">${step.step_index}</text>`;
-  s += `<text x="${cardX + 46}" y="${cardY + 20}" dominant-baseline="central" font-size="15.5" font-weight="700" fill="#0f172a">步骤 ${step.step_index} / ${totalSteps} · ${esc(step.title)}</text>`;
-  s += `<text x="${cardX + cardW - 16}" y="${cardY + 20}" text-anchor="end" dominant-baseline="central" font-size="11.5" font-weight="600" fill="#2563eb">本步新增 ${step.profile_ids.length} 根</text>`;
+  s += `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${headerH}" rx="10" fill="#f8fafc"/>`;
+  s += `<rect x="${cardX}" y="${cardY + headerH - 14}" width="${cardW}" height="14" fill="#f8fafc"/>`;
+  s += `<line x1="${cardX}" y1="${cardY + headerH}" x2="${cardX + cardW}" y2="${cardY + headerH}" stroke="#cbd5e1" stroke-width="1"/>`;
+  s += `<circle cx="${cardX + 26}" cy="${titleY}" r="12" fill="${isMerge ? '#0f766e' : '#2563eb'}"/>`;
+  s += `<text x="${cardX + 26}" y="${titleY}" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="800" fill="#ffffff">${step.step_index}</text>`;
+
+  // Step kind pill badge (独立半成品 / 总装合拢)
+  const pillText = isMerge ? '总装合拢' : (isStandaloneSub ? '独立半成品' : '步骤');
+  const pillBg = isMerge ? '#ccfbf1' : '#eef2ff';
+  const pillStroke = isMerge ? '#0f766e' : '#4f46e5';
+  const pillFg = isMerge ? '#115e59' : '#3730a3';
+  const pillW = isMerge ? 56 : 64;
+  const pillX = cardX + 46;
+  const pillY = titleY - 9.5;
+  s += `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="19" rx="5" fill="${pillBg}" stroke="${pillStroke}" stroke-width="1"/>`;
+  s += `<text x="${pillX + pillW / 2}" y="${titleY}" text-anchor="middle" dominant-baseline="central" font-size="10.5" font-weight="700" fill="${pillFg}">${pillText}</text>`;
+
+  s += `<text x="${pillX + pillW + 8}" y="${titleY}" dominant-baseline="central" font-size="14.5" font-weight="700" fill="#0f172a">步骤 ${step.step_index} / ${totalSteps} · ${esc(step.title)}</text>`;
+  const rightCountLabel = isMerge
+    ? `本步合入 ${(step.new_profile_ids || step.profile_ids).length} 根`
+    : `本步 ${step.profile_ids.length} 根`;
+  s += `<text x="${cardX + cardW - 16}" y="${titleY}" text-anchor="end" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${isMerge ? '#0f766e' : '#2563eb'}">${rightCountLabel}</text>`;
+
+  if (isMerge && mergedList.length) {
+    s += `<text x="${pillX}" y="${cardY + 38}" dominant-baseline="central" font-size="10.5" font-weight="600" fill="#475569">合入：${esc(mergedList.join(' + '))}</text>`;
+  }
 
   // Left/main zone: 3D step image + dual-layer vector callouts
   const imgX = cardX + 14;
-  const imgY = cardY + 52;
+  const imgY = cardY + headerH + 10;
   const imgW = 472;
-  const imgH = cardH - 68;
+  const imgH = cardH - headerH - 24;
   s += `<rect x="${imgX}" y="${imgY}" width="${imgW}" height="${imgH}" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>`;
   if (snapshot?.dataUrl) {
     s += `<image href="${snapshot.dataUrl}" x="${imgX + 4}" y="${imgY + 4}" width="${imgW - 8}" height="${imgH - 8}" preserveAspectRatio="xMidYMid meet"/>`;

@@ -1332,16 +1332,15 @@ function updateProfileMaterials() {
   if (previewMode && assemblyPlan?.steps?.length) {
     const steps = assemblyPlan.steps;
     const curStep = steps[Math.min(previewStepIdx, steps.length - 1)];
-    const curSet = new Set(curStep.profile_ids);
-    const doneSet = new Set();
-    for (let i = 0; i < previewStepIdx; i++) {
-      for (const pid of steps[i].profile_ids) doneSet.add(pid);
-    }
+    const curSet = new Set(curStep.new_profile_ids || curStep.profile_ids || []);
+    const doneSet = new Set(curStep.existing_profile_ids || []);
+    const visSet = new Set(curStep.visible_profile_ids || [...doneSet, ...curSet]);
 
     for (const m of profileMeshes) {
       const pid = m.userData.id;
       const isCur = curSet.has(pid);
-      const isDone = doneSet.has(pid);
+      const isDone = !isCur && doneSet.has(pid);
+      const isVis = visSet.has(pid);
       if (isCur) {
         m.visible = true;
         m.material.visible = true;
@@ -1393,7 +1392,7 @@ function updateProfileMaterials() {
             child.material.opacity = 0.85;
           }
         });
-      } else if (previewShowUpcomingWireframe) {
+      } else if (!isVis && previewShowUpcomingWireframe) {
         m.visible = true;
         m.material.visible = false;
         m.children.forEach((child) => {
@@ -4158,17 +4157,26 @@ function renderPreviewInspector() {
             })
             .join('')}</div>`
         : '';
+      const kindTag = (st.step_kind || st.kind) === 'merge'
+        ? '<span class="step-kind-pill merge">总装合拢</span>'
+        : '<span class="step-kind-pill sub">独立半成品</span>';
+      const mergeLine = (st.step_kind === 'merge' && st.merged_subassemblies?.length)
+        ? `<div class="step-merge-info">合入：${st.merged_subassemblies.join(' + ')}</div>`
+        : '';
       return `<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}${st.has_cycle_warning ? ' has-cycle' : ''}" data-goto-step="${idx}">
         <div class="step-card-head">
           <div class="step-card-title-wrap">
             <span class="step-badge">${st.step_index}</span>
+            ${kindTag}
             <span class="step-card-title" title="${st.title}">${st.title}</span>
           </div>
           <button type="button" class="step-mini-btn" data-rename-step="${st.id}" title="重命名此步骤">✎</button>
         </div>
+        ${mergeLine}
         <div class="step-card-meta">
-          <span>${st.profile_ids.length} 根型材</span>
+          <span>${(st.new_profile_ids || st.profile_ids).length} 根型材</span>
           <span>${st.joint_ids.length} 处连接</span>
+          <span>画面 ${(st.visible_profile_ids || st.profile_ids).length} 根</span>
           ${st.has_cycle_warning ? '<span class="tag tag-conflict">死锁预警</span>' : ''}
         </div>
         ${hwChips ? `<div class="step-card-meta">${hwChips}</div>` : ''}
@@ -4353,18 +4361,16 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     axesHelper.visible = false;
     scene.background = new THREE.Color(0xffffff);
 
-    const curSet = new Set(step.profile_ids);
-    const doneSet = new Set();
-    for (let i = 0; i < stepIdx; i++) {
-      for (const pid of allSteps[i].profile_ids) doneSet.add(pid);
-    }
+    const curSet = new Set(step.new_profile_ids || step.profile_ids || []);
+    const doneSet = new Set(step.existing_profile_ids || []);
+    const visSet = new Set(step.visible_profile_ids || [...doneSet, ...curSet]);
 
     const box = new THREE.Box3();
     for (const m of profileMeshes) {
       const pid = m.userData.id;
       const isCur = curSet.has(pid);
-      const isDone = doneSet.has(pid);
-      if (isCur || isDone) {
+      const isDone = !isCur && doneSet.has(pid);
+      if (visSet.has(pid) && (isCur || isDone)) {
         m.visible = true;
         m.material.visible = true;
         m.material.transparent = false;

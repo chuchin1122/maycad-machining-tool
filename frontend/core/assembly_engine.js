@@ -1,6 +1,8 @@
 /**
  * Pure frontend assembly sequence engine with physical hard-constraint DAG,
- * cycle detection, and "Left -> Mid -> Right -> Merge -> Internal" decomposition.
+ * cycle detection, and topology-driven subassembly decomposition.
+ * Supports arbitrary multi-tier / multi-bay / mixed-series aluminum frames
+ * with zero hardcoded dimensions or profile IDs.
  * Zero DOM dependencies, zero external CDNs.
  */
 
@@ -27,31 +29,6 @@ function getBaseModule(sectionW, sectionH) {
   return rawBase;
 }
 
-function sub(a, b) {
-  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-}
-
-function add(a, b) {
-  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-}
-
-function scale(v, s) {
-  return [v[0] * s, v[1] * s, v[2] * s];
-}
-
-function dot(a, b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function lenVec(v) {
-  return Math.sqrt(dot(v, v));
-}
-
-function normVec(v) {
-  const l = lenVec(v);
-  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 1, 0];
-}
-
 /**
  * Determine whether a whistle connector mounted into `dstProfile`'s T-slot
  * requires a preloaded (end-slide-in) nut before both ends of `dstProfile` are closed.
@@ -68,6 +45,50 @@ export function requiresWhistlePreloadNut(dstProfile) {
   const base = getBaseModule(w, h);
   if (Math.abs(base - 30) <= 1.0) return false;
   return true;
+}
+
+function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+function scale(v, s) { return [v[0] * s, v[1] * s, v[2] * s]; }
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function lenVec(v) { return Math.sqrt(dot(v, v)); }
+function normVec(v) {
+  const l = lenVec(v);
+  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 1, 0];
+}
+
+function profileCenter(p) {
+  return [
+    (p.start_xyz[0] + p.end_xyz[0]) * 0.5,
+    (p.start_xyz[1] + p.end_xyz[1]) * 0.5,
+    (p.start_xyz[2] + p.end_xyz[2]) * 0.5,
+  ];
+}
+
+function principalAxisOf(p) {
+  const ax = Math.abs(p.axis_y[0]);
+  const ay = Math.abs(p.axis_y[1]);
+  const az = Math.abs(p.axis_y[2]);
+  if (ax >= ay && ax >= az) return 'X';
+  if (ay >= ax && ay >= az) return 'Y';
+  return 'Z';
+}
+
+function groupCentroid(pids, profilesById) {
+  if (!pids.length) return [0, 0, 0];
+  let sx = 0, sy = 0, sz = 0, n = 0;
+  for (const pid of pids) {
+    const p = profilesById.get(String(pid));
+    if (!p) continue;
+    const c = profileCenter(p);
+    sx += c[0]; sy += c[1]; sz += c[2]; n += 1;
+  }
+  return n > 0 ? [sx / n, sy / n, sz / n] : [0, 0, 0];
+}
+
+function letterLabel(idx) {
+  if (idx < 26) return `半成品 ${String.fromCharCode(65 + idx)}`;
+  return `半成品 ${idx + 1}`;
 }
 
 /**
@@ -96,11 +117,7 @@ export function segmentIntersectsProfileOBB(p0, p1, profile, tol = 0.5) {
     } else {
       let t1 = (min - oProj) / dProj;
       let t2 = (max - oProj) / dProj;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-      }
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
       tMin = Math.max(tMin, t1);
       tMax = Math.min(tMax, t2);
       if (tMin > tMax) return false;
@@ -109,9 +126,6 @@ export function segmentIntersectsProfileOBB(p0, p1, profile, tol = 0.5) {
   return tMax >= tMin;
 }
 
-/**
- * Test if a point sits inside profile OBB (expanded by tol).
- */
 function pointInExpandedOBB(pt, profile, tol = 1.0) {
   const rel = sub(pt, profile.start_xyz);
   const u = dot(rel, profile.axis_x);
@@ -125,9 +139,6 @@ function pointInExpandedOBB(pt, profile, tol = 1.0) {
   );
 }
 
-/**
- * Find a profile blocking an end ('start' or 'end') of `dstProfile`.
- */
 function findEndBlockerProfile(dstProfile, endName, excludeIds, profiles) {
   const endPt = endName === 'start' ? dstProfile.start_xyz : dstProfile.end_xyz;
   const outDir = endName === 'start' ? scale(dstProfile.axis_y, -1) : dstProfile.axis_y;
@@ -186,9 +197,9 @@ function clusterValues(items, tol) {
 }
 
 function getConnectedComponents(profileIds, joints) {
-  const memberSet = new Set(profileIds);
+  const memberSet = new Set(profileIds.map(String));
   const adj = new Map();
-  for (const pid of profileIds) adj.set(pid, new Set());
+  for (const pid of memberSet) adj.set(pid, new Set());
   let intraJointCount = 0;
 
   for (const j of joints || []) {
@@ -205,7 +216,7 @@ function getConnectedComponents(profileIds, joints) {
 
   const visited = new Set();
   const components = [];
-  for (const pid of profileIds) {
+  for (const pid of memberSet) {
     if (visited.has(pid)) continue;
     const comp = [];
     const queue = [pid];
@@ -220,253 +231,33 @@ function getConnectedComponents(profileIds, joints) {
         }
       }
     }
+    comp.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
     components.push(comp);
   }
   components.sort((a, b) => b.length - a.length);
-  return { components, intraJointCount };
+  return { components, intraJointCount, adj };
 }
 
-function evaluateAxisDecomposition(profiles, joints, spanAxis) {
-  const axisIdx = spanAxis === 'X' ? 0 : 2;
-  const maxSec = profiles.reduce((m, p) => Math.max(m, Number(p.section_w || 0), Number(p.section_h || 0)), 30);
-  const planeTol = Math.max(20, maxSec * 1.1);
-
-  const verticalPosts = profiles.filter((p) => Math.abs(p.axis_y[1]) > 0.9);
-  const clusters = clusterValues(
-    verticalPosts.map((p) => ({ id: String(p.id), coord: (p.start_xyz[axisIdx] + p.end_xyz[axisIdx]) / 2 })),
-    planeTol
-  );
-
-  if (clusters.length === 0) {
-    const allIds = profiles.map((p) => String(p.id));
-    const { components, intraJointCount } = getConnectedComponents(allIds, joints);
-    return {
-      spanAxis,
-      valid: false,
-      subassemblies: [{
-        id: 'sub_main',
-        kind: 'subassembly',
-        name: '主框架总装',
-        plane_axis: spanAxis,
-        plane_coord_mm: 0,
-        profile_ids: allIds,
-      }],
-      profileGroupMap: new Map(allIds.map((pid) => [pid, 'sub_main'])),
-      groupRankMap: new Map([['sub_main', 0]]),
-      metrics: {
-        fragmentCount: 0,
-        disconnectedPlanes: components.length > 1 ? 1 : 0,
-        intraJointCoverage: intraJointCount / Math.max(1, (joints || []).length),
-        totalSubProfiles: allIds.length,
-        clusterCount: 0,
-      },
-    };
+function buildUndirectedAdj(joints) {
+  const adj = new Map();
+  for (const j of joints || []) {
+    const s = String(j.src_profile_id);
+    const d = String(j.dst_profile_id);
+    if (s === d) continue;
+    if (!adj.has(s)) adj.set(s, new Set());
+    if (!adj.has(d)) adj.set(d, new Set());
+    adj.get(s).add(d);
+    adj.get(d).add(s);
   }
-
-  const planeBuckets = clusters.map((c) => ({
-    coord: Math.round(c.center * 10) / 10,
-    profile_ids: [],
-  }));
-  const mergeIds = [];
-  const internalIds = [];
-
-  for (const p of profiles) {
-    const pid = String(p.id);
-    const sCoord = p.start_xyz[axisIdx];
-    const eCoord = p.end_xyz[axisIdx];
-    const sMatches = clusters
-      .map((c, idx) => ({ idx, d: Math.abs(sCoord - c.center) }))
-      .filter((x) => x.d <= planeTol)
-      .sort((a, b) => a.d - b.d);
-    const eMatches = clusters
-      .map((c, idx) => ({ idx, d: Math.abs(eCoord - c.center) }))
-      .filter((x) => x.d <= planeTol)
-      .sort((a, b) => a.d - b.d);
-
-    if (sMatches.length && eMatches.length && sMatches[0].idx === eMatches[0].idx) {
-      planeBuckets[sMatches[0].idx].profile_ids.push(pid);
-    } else if (Math.abs(eCoord - sCoord) > planeTol) {
-      mergeIds.push(pid);
-    } else {
-      internalIds.push(pid);
-    }
-  }
-
-  const activeSubs = [];
-  const profileGroupMap = new Map();
-  const groupRankMap = new Map();
-  let fragmentCount = 0;
-  let disconnectedPlanes = 0;
-  let totalIntraJoints = 0;
-  let totalSubProfiles = 0;
-  let rankCounter = 0;
-
-  planeBuckets.forEach((bucket, idx) => {
-    if (bucket.profile_ids.length === 0) return;
-    const { components, intraJointCount } = getConnectedComponents(bucket.profile_ids, joints);
-    if (components.length > 1) disconnectedPlanes += 1;
-
-    let baseName = `中隔框 ${idx}`;
-    if (clusters.length === 1) baseName = '主立面框';
-    else if (spanAxis === 'X') {
-      if (idx === 0) baseName = '左立面框';
-      else if (idx === clusters.length - 1) baseName = '右立面框';
-    } else {
-      if (idx === 0) baseName = '后立面框';
-      else if (idx === clusters.length - 1) baseName = '前立面框';
-    }
-
-    // Hard floor: ONLY connected components with >= 3 profiles become subassemblies
-    const validComps = components.filter((c) => c.length >= 3);
-    const fragComps = components.filter((c) => c.length < 3);
-
-    for (const fc of fragComps) {
-      fragmentCount += fc.length;
-      for (const pid of fc) internalIds.push(pid);
-    }
-
-    if (validComps.length > 0) {
-      totalIntraJoints += intraJointCount;
-      validComps.forEach((vc, cIdx) => {
-        const suffix = validComps.length > 1 ? ` ${String.fromCharCode(65 + cIdx)}` : '';
-        const id = `sub_${spanAxis.toLowerCase()}_${idx}${validComps.length > 1 ? `_${cIdx}` : ''}`;
-        activeSubs.push({
-          id,
-          kind: 'subassembly',
-          name: `${baseName}${suffix}`,
-          plane_axis: spanAxis,
-          plane_coord_mm: bucket.coord,
-          profile_ids: vc,
-        });
-        groupRankMap.set(id, rankCounter++);
-        for (const pid of vc) {
-          profileGroupMap.set(pid, id);
-          totalSubProfiles += 1;
-        }
-      });
-    }
-  });
-
-  if (mergeIds.length > 0) {
-    const mergeName = spanAxis === 'Z' ? '深度横档合拢' : '跨框横梁合拢';
-    activeSubs.push({
-      id: 'merge_beams',
-      kind: 'merge',
-      name: mergeName,
-      plane_axis: spanAxis,
-      plane_coord_mm: null,
-      profile_ids: mergeIds,
-    });
-    groupRankMap.set('merge_beams', rankCounter++);
-    for (const pid of mergeIds) profileGroupMap.set(pid, 'merge_beams');
-  }
-
-  if (internalIds.length > 0) {
-    activeSubs.push({
-      id: 'internal_parts',
-      kind: 'internal',
-      name: '内部层板与补强',
-      plane_axis: spanAxis,
-      plane_coord_mm: null,
-      profile_ids: internalIds,
-    });
-    groupRankMap.set('internal_parts', rankCounter++);
-    for (const pid of internalIds) profileGroupMap.set(pid, 'internal_parts');
-  }
-
-  return {
-    spanAxis,
-    valid: activeSubs.some((s) => s.kind === 'subassembly'),
-    subassemblies: activeSubs,
-    profileGroupMap,
-    groupRankMap,
-    metrics: {
-      fragmentCount,
-      disconnectedPlanes,
-      intraJointCoverage: totalIntraJoints / Math.max(1, (joints || []).length),
-      totalSubProfiles,
-      clusterCount: clusters.length,
-    },
-  };
+  return adj;
 }
 
-function computeSoftDecomposition(profiles, joints = [], spanAxisMode = 'auto') {
-  const mode = spanAxisMode === 'X' || spanAxisMode === 'Z' ? spanAxisMode : 'auto';
-  if (!profiles.length) {
-    return {
-      spanAxis: mode === 'Z' ? 'Z' : 'X',
-      spanAxisMode: mode,
-      subassemblies: [],
-      profileGroupMap: new Map(),
-      groupRankMap: new Map(),
-      axisMetrics: null,
-      axisWarnings: [],
-    };
-  }
-
-  const candX = evaluateAxisDecomposition(profiles, joints, 'X');
-  const candZ = evaluateAxisDecomposition(profiles, joints, 'Z');
-  const axisWarnings = [];
-
-  let chosen = candX;
-  if (mode === 'X') {
-    chosen = candX;
-    if (candX.metrics.fragmentCount > 0 || candX.metrics.disconnectedPlanes > 0) {
-      axisWarnings.push(
-        `已按「左中右」强制拆解：该方向有 ${candX.metrics.fragmentCount} 根未连通碎片，已自动归入「内部层板与补强」步骤（避免悬空散件）`
-      );
-    }
-  } else if (mode === 'Z') {
-    chosen = candZ;
-    if (candZ.metrics.fragmentCount > 0 || candZ.metrics.disconnectedPlanes > 0) {
-      axisWarnings.push(
-        `已按「前中后」强制拆解：该方向有 ${candZ.metrics.fragmentCount} 根未连通碎片，已自动归入「内部层板与补强」步骤（避免悬空散件）`
-      );
-    }
-  } else {
-    // Auto: choose axis with highest physical connectivity; tie-break in favor of X (Left-Mid-Right)
-    if (candZ.valid && !candX.valid) {
-      chosen = candZ;
-    } else if (candZ.valid && candX.valid) {
-      const mx = candX.metrics;
-      const mz = candZ.metrics;
-      if (mz.fragmentCount !== mx.fragmentCount) {
-        chosen = mz.fragmentCount < mx.fragmentCount ? candZ : candX;
-      } else if (mz.disconnectedPlanes !== mx.disconnectedPlanes) {
-        chosen = mz.disconnectedPlanes < mx.disconnectedPlanes ? candZ : candX;
-      } else if (Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.08) {
-        chosen = mz.intraJointCoverage > mx.intraJointCoverage ? candZ : candX;
-      } else if (mz.totalSubProfiles > mx.totalSubProfiles && Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.02) {
-        chosen = candZ;
-      } else {
-        // Tie-breaker: prefer Left-Mid-Right (X axis)
-        chosen = candX;
-      }
-    }
-  }
-
-  return {
-    spanAxis: chosen.spanAxis,
-    spanAxisMode: mode,
-    subassemblies: chosen.subassemblies,
-    profileGroupMap: chosen.profileGroupMap,
-    groupRankMap: chosen.groupRankMap,
-    axisMetrics: { X: candX.metrics, Z: candZ.metrics },
-    axisWarnings,
-  };
-}
-
-/**
- * Extract strongly connected components (size >= 2) using Tarjan's algorithm
- * to pinpoint minimal physical deadlock cycles.
- */
 function findCycles(nodes, edges) {
   const adj = new Map();
   for (const n of nodes) adj.set(n, []);
   for (const e of edges) {
     if (adj.has(e.from) && adj.has(e.to)) adj.get(e.from).push(e.to);
   }
-
   let index = 0;
   const indices = new Map();
   const lowlink = new Map();
@@ -480,7 +271,6 @@ function findCycles(nodes, edges) {
     index += 1;
     stack.push(v);
     onStack.add(v);
-
     for (const w of adj.get(v) || []) {
       if (!indices.has(w)) {
         strongConnect(w);
@@ -489,7 +279,6 @@ function findCycles(nodes, edges) {
         lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
       }
     }
-
     if (lowlink.get(v) === indices.get(v)) {
       const comp = [];
       let w;
@@ -511,21 +300,14 @@ function findCycles(nodes, edges) {
 function kahnSort(nodes, edges, rankFn) {
   const adj = new Map();
   const indeg = new Map();
-  for (const n of nodes) {
-    adj.set(n, []);
-    indeg.set(n, 0);
-  }
+  for (const n of nodes) { adj.set(n, []); indeg.set(n, 0); }
   for (const e of edges) {
     if (!adj.has(e.from) || !adj.has(e.to)) continue;
     adj.get(e.from).push(e.to);
     indeg.set(e.to, indeg.get(e.to) + 1);
   }
-
   const available = [];
-  for (const n of nodes) {
-    if (indeg.get(n) === 0) available.push(n);
-  }
-
+  for (const n of nodes) if (indeg.get(n) === 0) available.push(n);
   const order = [];
   while (available.length > 0) {
     available.sort((a, b) => rankFn(a) - rankFn(b) || a.localeCompare(b));
@@ -537,7 +319,6 @@ function kahnSort(nodes, edges, rankFn) {
       if (d === 0) available.push(nxt);
     }
   }
-
   const hasCycle = order.length < nodes.length;
   const cycles = hasCycle ? findCycles(nodes, edges) : [];
   return { order, hasCycle, cycles };
@@ -546,9 +327,7 @@ function kahnSort(nodes, edges, rankFn) {
 function summarizeHardwareForJoints(jointIds, jointsById, annotations, profilesById, compileResult) {
   const totals = new Map();
   const derivedByKey = new Map();
-  for (const h of compileResult?.hardware_bom?.derived || []) {
-    derivedByKey.set(h.key, h);
-  }
+  for (const h of compileResult?.hardware_bom?.derived || []) derivedByKey.set(h.key, h);
 
   const addHw = (key, fallbackName, qty) => {
     const ref = derivedByKey.get(key);
@@ -589,8 +368,748 @@ function summarizeHardwareForJoints(jointIds, jointsById, annotations, profilesB
 }
 
 /**
- * Build full AssemblyPlan with physical DAG, deadlock warnings, soft subassemblies,
- * hard-constraint sub-step splitting, and optional user manual overrides.
+ * Evaluate how well a candidate step list satisfies all hard physical DAG constraints.
+ */
+function countConstraintViolations(rawSteps, dagEdges, jointsById, whistleBarriers) {
+  // Use actual joint step indices from step.joint_ids and profile arrival indices:
+  // - first appearance for subassembly building
+  // - merge arrival index when a pre-built closing subassembly later seals the core!
+  const pFirstStep = new Map();
+  const pMergeStep = new Map();
+  const jStep = new Map();
+  rawSteps.forEach((st, idx) => {
+    for (const pid of st.new_profile_ids || []) {
+      const k = String(pid);
+      if (!pFirstStep.has(k)) pFirstStep.set(k, idx);
+      else pMergeStep.set(k, idx);
+    }
+    for (const jid of st.joint_ids || []) {
+      jStep.set(jid, idx);
+    }
+  });
+  const blockerArrival = (pid) => {
+    const k = String(pid);
+    return pMergeStep.has(k) ? pMergeStep.get(k) : pFirstStep.get(k);
+  };
+
+  let violations = 0;
+  for (const e of dagEdges) {
+    if (e.rule === 'short_before_long') {
+      const a = jStep.get(e.from.slice(2));
+      const b = jStep.get(e.to.slice(2));
+      if (a !== undefined && b !== undefined && a >= b) violations += 1;
+    } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance') {
+      const a = jStep.get(e.from.slice(2));
+      const b = blockerArrival(e.to.slice(2));
+      if (a !== undefined && b !== undefined && a >= b) violations += 1;
+    }
+  }
+  for (const wb of whistleBarriers) {
+    const js = jStep.get(wb.joint_id);
+    const sBlk = blockerArrival(wb.start_blocker_id);
+    const eBlk = blockerArrival(wb.end_blocker_id);
+    if (js !== undefined && sBlk !== undefined && eBlk !== undefined && js >= Math.max(sBlk, eBlk)) {
+      violations += 1;
+    }
+  }
+  return violations;
+}
+
+/**
+ * Check whether any new profile component is floating (unconnected to existing visible
+ * frame when existing is non-empty, or >1 disconnected component when starting fresh).
+ */
+function countFloatingProfiles(rawSteps, allJoints) {
+  let floating = 0;
+  for (const st of rawSteps) {
+    const newIds = st.new_profile_ids || [];
+    const existingSet = new Set(st.existing_profile_ids || []);
+    if (!newIds.length) continue;
+    const { components } = getConnectedComponents(newIds, allJoints);
+    if (existingSet.size === 0) {
+      if (components.length > 1) {
+        floating += components.slice(1).reduce((s, c) => s + c.length, 0);
+      }
+      continue;
+    }
+    for (const comp of components) {
+      const compSet = new Set(comp);
+      let attached = false;
+      for (const j of allJoints || []) {
+        const s = String(j.src_profile_id);
+        const d = String(j.dst_profile_id);
+        if ((compSet.has(s) && existingSet.has(d)) || (compSet.has(d) && existingSet.has(s))) {
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) floating += comp.length;
+    }
+  }
+  return floating;
+}
+
+function assignJointsToSteps(rawSteps, annotatedJoints) {
+  rawSteps.forEach((st) => { st.joint_ids = []; });
+  // Assign each joint to the FIRST step where both src and dst are visible AND at least
+  // one endpoint is newly added/merged in that step.
+  for (const j of annotatedJoints) {
+    const s = String(j.src_profile_id);
+    const d = String(j.dst_profile_id);
+    let assigned = false;
+    for (let i = 0; i < rawSteps.length; i++) {
+      const visSet = new Set(rawSteps[i].visible_profile_ids.map(String));
+      if (visSet.has(s) && visSet.has(d)) {
+        rawSteps[i].joint_ids.push(j.joint_id);
+        assigned = true;
+        break;
+      }
+    }
+    if (!assigned && rawSteps.length > 0) {
+      for (let i = rawSteps.length - 1; i >= 0; i--) {
+        const visSet = new Set(rawSteps[i].visible_profile_ids.map(String));
+        if (visSet.has(s) && visSet.has(d)) {
+          rawSteps[i].joint_ids.push(j.joint_id);
+          break;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Pure graph-theory hierarchical subassembly planner driven by physical constraints:
+ * 1. Peel end-cap closing side frames (identified from `whistle_slot_entry` barriers).
+ * 2. Peel `A -> C` bridge profiles (identified from `tool_clearance` edges onto whistle `src`).
+ * 3. Split remaining core into connected macro-groups (e.g. lower/upper frames).
+ * 4. Inside each macro-group, split `short_before_long` levels so `B` sub-frames build
+ *    independently first, then join with `A` mullions.
+ * 5. Merge macro-groups via `C1/C2` bridge profiles while ends are still open!
+ * 6. Merge closing side frames last (external `A` lock-up).
+ */
+function buildPhysicsDrivenSteps(profiles, allJoints, annotatedJoints, annotations, dagEdges, whistleBarriers, jointsById, profilesById) {
+  if (profiles.length < 10 || (whistleBarriers.length === 0 && !dagEdges.some((e) => e.rule === 'tool_clearance'))) {
+    return null;
+  }
+
+  const allIds = profiles.map((p) => String(p.id));
+  const fullAdj = buildUndirectedAdj(allJoints);
+
+  // Stage 1: Identify closing end-cap subassemblies from whistle_slot_entry barriers
+  const blockerIdSet = new Set();
+  const cappedDstIds = new Set();
+  const axisVotes = { X: 0, Y: 0, Z: 0 };
+  for (const wb of whistleBarriers) {
+    blockerIdSet.add(String(wb.start_blocker_id));
+    blockerIdSet.add(String(wb.end_blocker_id));
+    const dstP = profilesById.get(String(wb.dst_profile_id));
+    if (dstP) {
+      cappedDstIds.add(String(dstP.id));
+      axisVotes[principalAxisOf(dstP)] += 1;
+    }
+  }
+
+  const closingSubs = [];
+  const closingIdSet = new Set();
+  if (blockerIdSet.size >= 2 && cappedDstIds.size > 0) {
+    let capAxis = 'X';
+    if (axisVotes.Y >= axisVotes.X && axisVotes.Y >= axisVotes.Z) capAxis = 'Y';
+    else if (axisVotes.Z >= axisVotes.X && axisVotes.Z >= axisVotes.Y) capAxis = 'Z';
+    const capAxisIdx = capAxis === 'X' ? 0 : (capAxis === 'Y' ? 1 : 2);
+
+    // Cut every beam running along capAxis that touches a blocker profile
+    const cutBeams = new Set(cappedDstIds);
+    for (const p of profiles) {
+      const pid = String(p.id);
+      if (principalAxisOf(p) !== capAxis) continue;
+      for (const nb of fullAdj.get(pid) || []) {
+        if (blockerIdSet.has(nb)) { cutBeams.add(pid); break; }
+      }
+    }
+
+    const remainForClosing = allIds.filter((id) => !cutBeams.has(id));
+    const { components: candClosing } = getConnectedComponents(remainForClosing, allJoints);
+    const validClosing = candClosing.filter(
+      (comp) => comp.length >= 2 && comp.some((id) => blockerIdSet.has(id))
+    );
+
+    if (validClosing.length >= 2) {
+      validClosing.sort((a, b) => groupCentroid(a, profilesById)[capAxisIdx] - groupCentroid(b, profilesById)[capAxisIdx]);
+      validClosing.forEach((comp, idx) => {
+        const centroid = groupCentroid(comp, profilesById);
+        let sideName = `封口侧框 ${idx + 1}`;
+        if (validClosing.length === 2) {
+          if (capAxis === 'X') sideName = idx === 0 ? '左侧框' : '右侧框';
+          else if (capAxis === 'Z') sideName = idx === 0 ? '后侧框' : '前侧框';
+          else sideName = idx === 0 ? '下端框' : '上端框';
+        }
+        closingSubs.push({
+          sub_id: '',
+          label: '',
+          title_suffix: sideName,
+          profile_ids: comp,
+          centroid,
+          capAxis,
+        });
+        for (const id of comp) closingIdSet.add(id);
+      });
+    }
+  }
+
+  // Stage 2: Identify A -> C bridge profiles (tool_clearance blockers that are whistle src profiles)
+  const bridgeIdSet = new Set();
+  for (const e of dagEdges) {
+    if (e.rule !== 'tool_clearance' || !e.to.startsWith('p:')) continue;
+    const blkPid = e.to.slice(2);
+    if (closingIdSet.has(blkPid)) continue;
+    const isWhistleSrc = annotatedJoints.some(
+      (j) => String(j.src_profile_id) === blkPid && annotations[j.joint_id]?.process === 'double_whistle_hole'
+    );
+    if (isWhistleSrc) bridgeIdSet.add(blkPid);
+  }
+
+  const coreAllIds = allIds.filter((id) => !closingIdSet.has(id));
+  const coreNonBridgeIds = coreAllIds.filter((id) => !bridgeIdSet.has(id));
+  if (coreNonBridgeIds.length === 0) return null;
+
+  const { components: coreMacros } = getConnectedComponents(coreNonBridgeIds, allJoints);
+  const validMacros = coreMacros.filter((c) => c.length >= 2);
+  if (validMacros.length === 0) return null;
+
+  // Need at least 2 meaningful top-level subassemblies (closing frames or split core macros)
+  if (closingSubs.length === 0 && validMacros.length < 2) return null;
+
+  // Sort core macro-groups bottom-to-top (Y), then X, then Z
+  validMacros.sort((a, b) => {
+    const ca = groupCentroid(a, profilesById);
+    const cb = groupCentroid(b, profilesById);
+    if (Math.abs(ca[1] - cb[1]) > 40) return ca[1] - cb[1];
+    if (Math.abs(ca[0] - cb[0]) > 40) return ca[0] - cb[0];
+    return ca[2] - cb[2];
+  });
+
+  // Collect short_before_long profile edges (within core)
+  const sblPairs = [];
+  for (const e of dagEdges) {
+    if (e.rule !== 'short_before_long') continue;
+    const jA = jointsById.get(e.from.slice(2));
+    const jB = jointsById.get(e.to.slice(2));
+    if (!jA || !jB) continue;
+    sblPairs.push({
+      shortIds: [String(jA.src_profile_id), String(jA.dst_profile_id)],
+      longSrcId: String(jB.src_profile_id),
+    });
+  }
+
+  const steps = [];
+  let subCounter = 0;
+  let mergeCounter = 0;
+  const assignSubMeta = (titleSuffix) => {
+    const id = `SUB_${String.fromCharCode(65 + (subCounter % 26))}${subCounter >= 26 ? subCounter : ''}`;
+    const label = letterLabel(subCounter);
+    subCounter += 1;
+    return { id, label, title: `${label} · ${titleSuffix}` };
+  };
+
+  // Emit closing side frame standalone subassemblies first (built independently flat on table!)
+  for (const cs of closingSubs) {
+    const meta = assignSubMeta(cs.title_suffix);
+    cs.sub_id = meta.id;
+    cs.label = meta.label;
+    steps.push({
+      id: `step_${meta.id.toLowerCase()}`,
+      step_kind: 'subassembly',
+      kind: 'subassembly',
+      subassembly_id: meta.id,
+      subassembly_label: meta.label,
+      merged_subassemblies: [],
+      base_name: meta.title,
+      visible_profile_ids: [...cs.profile_ids],
+      existing_profile_ids: [],
+      new_profile_ids: [...cs.profile_ids],
+      constraint_notes: [],
+    });
+  }
+
+  // Emit each core macro-group (splitting B frames -> A joiners internally when short_before_long applies)
+  const coreMacroMeta = [];
+  const tierName = (idx, total, prefix) => {
+    if (total === 1) return prefix;
+    if (total === 2) return idx === 0 ? `下层${prefix}` : `上层${prefix}`;
+    if (idx === 0) return `底层${prefix}`;
+    if (idx === total - 1) return `顶层${prefix}`;
+    return `${idx + 1}层${prefix}`;
+  };
+
+  validMacros.forEach((macroIds, mIdx) => {
+    const macroSet = new Set(macroIds);
+    const lateInMacro = new Set();
+    for (const pair of sblPairs) {
+      if (macroSet.has(pair.longSrcId) && pair.shortIds.some((id) => macroSet.has(id))) {
+        lateInMacro.add(pair.longSrcId);
+      }
+    }
+    const baseIds = macroIds.filter((id) => !lateInMacro.has(id));
+    const lateIds = macroIds.filter((id) => lateInMacro.has(id));
+
+    if (lateIds.length > 0 && baseIds.length > 0) {
+      const { components: baseFrames } = getConnectedComponents(baseIds, allJoints);
+      const validFrames = baseFrames.filter((c) => c.length >= 2);
+      const looseBase = baseFrames.filter((c) => c.length < 2).flat();
+
+      if (validFrames.length >= 2) {
+        validFrames.sort((a, b) => groupCentroid(a, profilesById)[1] - groupCentroid(b, profilesById)[1]);
+        const childLabels = [];
+        const baseUnion = [];
+        validFrames.forEach((frame, fIdx) => {
+          const fy = groupCentroid(frame, profilesById)[1];
+          const frameLabelSuffix = (() => {
+            if (validMacros.length === 2 && mIdx === 0) return fIdx === 0 ? '底层横框' : '二层横框';
+            if (validMacros.length === 2 && mIdx === 1) return fIdx === 0 ? '三层横框' : '顶层横框';
+            return `横框 ${mIdx + 1}-${fIdx + 1}`;
+          })();
+          const meta = assignSubMeta(frameLabelSuffix);
+          childLabels.push(meta.label);
+          baseUnion.push(...frame);
+          steps.push({
+            id: `step_${meta.id.toLowerCase()}`,
+            step_kind: 'subassembly',
+            kind: 'subassembly',
+            subassembly_id: meta.id,
+            subassembly_label: meta.label,
+            merged_subassemblies: [],
+            base_name: meta.title,
+            visible_profile_ids: [...frame],
+            existing_profile_ids: [],
+            new_profile_ids: [...frame],
+            constraint_notes: ['先用短螺丝（B）平装横框，避免与后续长螺丝（A）干涉'],
+          });
+          void fy;
+        });
+
+        const joinNew = [...lateIds, ...looseBase];
+        const macroTitle = tierName(mIdx, validMacros.length, '主框');
+        mergeCounter += 1;
+        steps.push({
+          id: `step_merge_${mergeCounter}`,
+          step_kind: 'merge',
+          kind: 'merge',
+          subassembly_id: `CORE_${mIdx + 1}`,
+          subassembly_label: macroTitle,
+          merged_subassemblies: childLabels,
+          base_name: `合拢 ${mergeCounter} · ${macroTitle}`,
+          visible_profile_ids: [...baseUnion, ...joinNew],
+          existing_profile_ids: [...baseUnion],
+          new_profile_ids: [...joinNew],
+          constraint_notes: ['在横框短螺丝完成后，从外侧拧紧长螺丝（A）立柱'],
+        });
+        coreMacroMeta.push({ label: macroTitle, profile_ids: [...macroIds] });
+        return;
+      }
+    }
+
+    // Single connected subassembly step for this macro-group
+    const meta = assignSubMeta(tierName(mIdx, validMacros.length, '主框'));
+    steps.push({
+      id: `step_${meta.id.toLowerCase()}`,
+      step_kind: 'subassembly',
+      kind: 'subassembly',
+      subassembly_id: meta.id,
+      subassembly_label: meta.label,
+      merged_subassemblies: [],
+      base_name: meta.title,
+      visible_profile_ids: [...macroIds],
+      existing_profile_ids: [],
+      new_profile_ids: [...macroIds],
+      constraint_notes: [],
+    });
+    coreMacroMeta.push({ label: meta.label, profile_ids: [...macroIds] });
+  });
+
+  // Track globally merged central core profiles
+  const mergedCoreSet = new Set();
+  for (const m of coreMacroMeta) for (const pid of m.profile_ids) mergedCoreSet.add(pid);
+
+  // Stage 4: Bridge merge step (C1/C2 middle mullions connecting core macro-groups)
+  const bridgeList = Array.from(bridgeIdSet).filter((id) => !mergedCoreSet.has(id));
+  if (bridgeList.length > 0) {
+    const existing = Array.from(mergedCoreSet);
+    mergeCounter += 1;
+    const bridgeTitle = coreMacroMeta.length >= 2 ? '上下主框中层合体' : '中层口哨件合拢';
+    const hasPreload = bridgeList.some((bid) =>
+      annotatedJoints.some(
+        (j) =>
+          String(j.src_profile_id) === bid &&
+          annotations[j.joint_id]?.process === 'double_whistle_hole' &&
+          requiresWhistlePreloadNut(profilesById.get(String(j.dst_profile_id)))
+      )
+    );
+    steps.push({
+      id: `step_merge_${mergeCounter}`,
+      step_kind: 'merge',
+      kind: 'merge',
+      subassembly_id: `MERGE_${mergeCounter}`,
+      subassembly_label: bridgeTitle,
+      merged_subassemblies: coreMacroMeta.map((m) => m.label),
+      base_name: `合拢 ${mergeCounter} · ${bridgeTitle}`,
+      visible_profile_ids: [...existing, ...bridgeList],
+      existing_profile_ids: [...existing],
+      new_profile_ids: [...bridgeList],
+      constraint_notes: [
+        hasPreload
+          ? '趁两侧框架尚未封口，滑入预埋螺母并锁紧中层口哨件（C1/C2）；此时内侧长螺丝（A）应已全部拧紧'
+          : '先确认内侧长螺丝（A）已拧紧，再装入中层口哨件（C1/C2）合体主框',
+      ],
+    });
+    for (const bid of bridgeList) mergedCoreSet.add(bid);
+  }
+
+  // Ensure any leftover non-closing profiles attach cleanly to the core
+  const remainingUnplaced = allIds.filter((id) => !closingIdSet.has(id) && !mergedCoreSet.has(id));
+  while (remainingUnplaced.length > 0) {
+    const attachable = [];
+    for (let i = remainingUnplaced.length - 1; i >= 0; i--) {
+      const pid = remainingUnplaced[i];
+      const touches = Array.from(fullAdj.get(pid) || []).some((nb) => mergedCoreSet.has(nb));
+      if (touches) {
+        attachable.push(pid);
+        remainingUnplaced.splice(i, 1);
+      }
+    }
+    if (!attachable.length) return null; // Unexpected detached fragment -> fallback
+    const existing = Array.from(mergedCoreSet);
+    mergeCounter += 1;
+    steps.push({
+      id: `step_merge_${mergeCounter}`,
+      step_kind: 'merge',
+      kind: 'merge',
+      subassembly_id: `MERGE_${mergeCounter}`,
+      subassembly_label: '主框补充件合入',
+      merged_subassemblies: ['已合体主框'],
+      base_name: `合拢 ${mergeCounter} · 主框补充件合入`,
+      visible_profile_ids: [...existing, ...attachable],
+      existing_profile_ids: [...existing],
+      new_profile_ids: [...attachable],
+      constraint_notes: [],
+    });
+    for (const pid of attachable) mergedCoreSet.add(pid);
+  }
+
+  // Stage 5: Attach closing end-cap side frames one by one (clean, clear external A lock-up!)
+  for (const cs of closingSubs) {
+    const existing = Array.from(mergedCoreSet);
+    mergeCounter += 1;
+    steps.push({
+      id: `step_merge_${mergeCounter}`,
+      step_kind: 'merge',
+      kind: 'merge',
+      subassembly_id: `MERGE_${mergeCounter}`,
+      subassembly_label: `${cs.title_suffix}封口`,
+      merged_subassemblies: [cs.label],
+      base_name: `合拢 ${mergeCounter} · ${cs.title_suffix}封口`,
+      visible_profile_ids: [...existing, ...cs.profile_ids],
+      existing_profile_ids: [...existing],
+      new_profile_ids: [...cs.profile_ids],
+      constraint_notes: ['最后合入封口侧框，从外侧锁紧端头长螺丝（A）完成整架闭环'],
+    });
+    for (const pid of cs.profile_ids) mergedCoreSet.add(pid);
+  }
+
+  // Assign joints: internal joints belong to standalone subassembly steps, cross-joints to merge steps!
+  assignJointsToSteps(steps, annotatedJoints);
+
+  // Strict zero-tolerance verification!
+  const violations = countConstraintViolations(steps, dagEdges, jointsById, whistleBarriers);
+  const floating = countFloatingProfiles(steps, allJoints);
+  const placedCount = new Set(steps.flatMap((s) => s.new_profile_ids)).size;
+  if (violations > 0 || floating > 0 || placedCount !== profiles.length) {
+    return null;
+  }
+
+  const subassemblies = closingSubs.map((cs) => ({
+    id: cs.sub_id,
+    kind: 'subassembly',
+    name: `${cs.label} · ${cs.title_suffix}`,
+    plane_axis: cs.capAxis,
+    plane_coord_mm: Math.round(cs.centroid[cs.capAxis === 'X' ? 0 : (cs.capAxis === 'Y' ? 1 : 2)] * 10) / 10,
+    profile_ids: [...cs.profile_ids],
+  }));
+
+  return { steps, subassemblies, spanAxis: closingSubs[0]?.capAxis || 'X' };
+}
+
+function evaluateAxisDecomposition(profiles, joints, spanAxis) {
+  const axisIdx = spanAxis === 'X' ? 0 : 2;
+  const maxSec = profiles.reduce((m, p) => Math.max(m, Number(p.section_w || 0), Number(p.section_h || 0)), 30);
+  const planeTol = Math.max(20, maxSec * 1.1);
+
+  const verticalPosts = profiles.filter((p) => Math.abs(p.axis_y[1]) > 0.9);
+  const clusters = clusterValues(
+    verticalPosts.map((p) => ({ id: String(p.id), coord: (p.start_xyz[axisIdx] + p.end_xyz[axisIdx]) / 2 })),
+    planeTol
+  );
+
+  if (clusters.length === 0) {
+    const allIds = profiles.map((p) => String(p.id));
+    const { components, intraJointCount } = getConnectedComponents(allIds, joints);
+    return {
+      spanAxis,
+      valid: false,
+      subassemblies: [{
+        id: 'sub_main',
+        kind: 'subassembly',
+        name: '主框架总装',
+        plane_axis: spanAxis,
+        plane_coord_mm: 0,
+        profile_ids: allIds,
+      }],
+      profileGroupMap: new Map(allIds.map((pid) => [pid, 'sub_main'])),
+      groupRankMap: new Map([['sub_main', 0]]),
+      metrics: {
+        fragmentCount: 0,
+        disconnectedPlanes: components.length > 1 ? 1 : 0,
+        intraJointCoverage: intraJointCount / Math.max(1, (joints || []).length),
+        totalSubProfiles: allIds.length,
+        clusterCount: 0,
+      },
+    };
+  }
+
+  const planeBuckets = clusters.map((c) => ({ coord: Math.round(c.center * 10) / 10, profile_ids: [] }));
+  const mergeIds = [];
+  const internalIds = [];
+
+  for (const p of profiles) {
+    const pid = String(p.id);
+    const sCoord = p.start_xyz[axisIdx];
+    const eCoord = p.end_xyz[axisIdx];
+    const sMatches = clusters.map((c, idx) => ({ idx, d: Math.abs(sCoord - c.center) })).filter((x) => x.d <= planeTol).sort((a, b) => a.d - b.d);
+    const eMatches = clusters.map((c, idx) => ({ idx, d: Math.abs(eCoord - c.center) })).filter((x) => x.d <= planeTol).sort((a, b) => a.d - b.d);
+    if (sMatches.length && eMatches.length && sMatches[0].idx === eMatches[0].idx) {
+      planeBuckets[sMatches[0].idx].profile_ids.push(pid);
+    } else if (Math.abs(eCoord - sCoord) > planeTol) {
+      mergeIds.push(pid);
+    } else {
+      internalIds.push(pid);
+    }
+  }
+
+  const activeSubs = [];
+  const profileGroupMap = new Map();
+  const groupRankMap = new Map();
+  let fragmentCount = 0, disconnectedPlanes = 0, totalIntraJoints = 0, totalSubProfiles = 0, rankCounter = 0;
+
+  planeBuckets.forEach((bucket, idx) => {
+    if (!bucket.profile_ids.length) return;
+    const { components, intraJointCount } = getConnectedComponents(bucket.profile_ids, joints);
+    if (components.length > 1) disconnectedPlanes += 1;
+
+    let baseName = `中隔框 ${idx}`;
+    if (clusters.length === 1) baseName = '主立面框';
+    else if (spanAxis === 'X') {
+      if (idx === 0) baseName = '左立面框';
+      else if (idx === clusters.length - 1) baseName = '右立面框';
+    } else {
+      if (idx === 0) baseName = '后立面框';
+      else if (idx === clusters.length - 1) baseName = '前立面框';
+    }
+
+    const validComps = components.filter((c) => c.length >= 3);
+    const fragComps = components.filter((c) => c.length < 3);
+    for (const fc of fragComps) {
+      fragmentCount += fc.length;
+      for (const pid of fc) internalIds.push(pid);
+    }
+    if (validComps.length > 0) {
+      totalIntraJoints += intraJointCount;
+      validComps.forEach((vc, cIdx) => {
+        const suffix = validComps.length > 1 ? ` ${String.fromCharCode(65 + cIdx)}` : '';
+        const id = `sub_${spanAxis.toLowerCase()}_${idx}${validComps.length > 1 ? `_${cIdx}` : ''}`;
+        activeSubs.push({ id, kind: 'subassembly', name: `${baseName}${suffix}`, plane_axis: spanAxis, plane_coord_mm: bucket.coord, profile_ids: vc });
+        groupRankMap.set(id, rankCounter++);
+        for (const pid of vc) { profileGroupMap.set(pid, id); totalSubProfiles += 1; }
+      });
+    }
+  });
+
+  if (mergeIds.length > 0) {
+    activeSubs.push({ id: 'merge_beams', kind: 'merge', name: spanAxis === 'Z' ? '深度横档合拢' : '跨框横梁合拢', plane_axis: spanAxis, plane_coord_mm: null, profile_ids: mergeIds });
+    groupRankMap.set('merge_beams', rankCounter++);
+    for (const pid of mergeIds) profileGroupMap.set(pid, 'merge_beams');
+  }
+  if (internalIds.length > 0) {
+    activeSubs.push({ id: 'internal_parts', kind: 'internal', name: '内部层板与补强', plane_axis: spanAxis, plane_coord_mm: null, profile_ids: internalIds });
+    groupRankMap.set('internal_parts', rankCounter++);
+    for (const pid of internalIds) profileGroupMap.set(pid, 'internal_parts');
+  }
+
+  return {
+    spanAxis,
+    valid: activeSubs.some((s) => s.kind === 'subassembly'),
+    subassemblies: activeSubs,
+    profileGroupMap,
+    groupRankMap,
+    metrics: {
+      fragmentCount,
+      disconnectedPlanes,
+      intraJointCoverage: totalIntraJoints / Math.max(1, (joints || []).length),
+      totalSubProfiles,
+      clusterCount: clusters.length,
+    },
+  };
+}
+
+function computeSoftDecomposition(profiles, joints = [], spanAxisMode = 'auto') {
+  const mode = spanAxisMode === 'X' || spanAxisMode === 'Z' ? spanAxisMode : 'auto';
+  if (!profiles.length) {
+    return { spanAxis: mode === 'Z' ? 'Z' : 'X', spanAxisMode: mode, subassemblies: [], profileGroupMap: new Map(), groupRankMap: new Map(), axisMetrics: null, axisWarnings: [] };
+  }
+  const candX = evaluateAxisDecomposition(profiles, joints, 'X');
+  const candZ = evaluateAxisDecomposition(profiles, joints, 'Z');
+  const axisWarnings = [];
+
+  let chosen = candX;
+  if (mode === 'X') {
+    chosen = candX;
+    if (candX.metrics.fragmentCount > 0 || candX.metrics.disconnectedPlanes > 0) {
+      axisWarnings.push(`已按「左中右」强制拆解：该方向有 ${candX.metrics.fragmentCount} 根未连通碎片，已自动归入「内部层板与补强」步骤`);
+    }
+  } else if (mode === 'Z') {
+    chosen = candZ;
+    if (candZ.metrics.fragmentCount > 0 || candZ.metrics.disconnectedPlanes > 0) {
+      axisWarnings.push(`已按「前中后」强制拆解：该方向有 ${candZ.metrics.fragmentCount} 根未连通碎片，已自动归入「内部层板与补强」步骤`);
+    }
+  } else if (candZ.valid && !candX.valid) {
+    chosen = candZ;
+  } else if (candZ.valid && candX.valid) {
+    const mx = candX.metrics, mz = candZ.metrics;
+    if (mz.fragmentCount !== mx.fragmentCount) chosen = mz.fragmentCount < mx.fragmentCount ? candZ : candX;
+    else if (mz.disconnectedPlanes !== mx.disconnectedPlanes) chosen = mz.disconnectedPlanes < mx.disconnectedPlanes ? candZ : candX;
+    else if (Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.08) chosen = mz.intraJointCoverage > mx.intraJointCoverage ? candZ : candX;
+    else if (mz.totalSubProfiles > mx.totalSubProfiles && Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.02) chosen = candZ;
+    else chosen = candX;
+  }
+  return {
+    spanAxis: chosen.spanAxis,
+    spanAxisMode: mode,
+    subassemblies: chosen.subassemblies,
+    profileGroupMap: chosen.profileGroupMap,
+    groupRankMap: chosen.groupRankMap,
+    axisMetrics: { X: candX.metrics, Z: candZ.metrics },
+    axisWarnings,
+  };
+}
+
+/**
+ * Fallback clean step builder for simple 4-leg frames or manual X/Z axis override.
+ * Strictly guarantees 0 empty steps and independent subassembly visibility.
+ */
+function buildAxisSteps(subassemblies, annotatedJoints, dagEdges, jointsById, allJoints, hasCycle) {
+  const rawSteps = [];
+  let subCounter = 0;
+  let mergeCounter = 0;
+  const subLabels = [];
+  const cumulative = [];
+
+  for (const subGrp of subassemblies) {
+    if (!subGrp.profile_ids.length) continue;
+    const isSub = subGrp.kind === 'subassembly';
+    if (isSub) {
+      const subId = `SUB_${String.fromCharCode(65 + (subCounter % 26))}`;
+      const subLabel = letterLabel(subCounter);
+      subCounter += 1;
+      subLabels.push(subLabel);
+      rawSteps.push({
+        id: subGrp.id,
+        step_kind: 'subassembly',
+        kind: 'subassembly',
+        subassembly_id: subId,
+        subassembly_label: subLabel,
+        merged_subassemblies: [],
+        base_name: `${subLabel} · ${subGrp.name}`,
+        visible_profile_ids: [...subGrp.profile_ids],
+        existing_profile_ids: [],
+        new_profile_ids: [...subGrp.profile_ids],
+        constraint_notes: [],
+      });
+    } else {
+      mergeCounter += 1;
+      rawSteps.push({
+        id: subGrp.id,
+        step_kind: 'merge',
+        kind: subGrp.kind,
+        subassembly_id: `MERGE_${mergeCounter}`,
+        subassembly_label: subGrp.name,
+        merged_subassemblies: mergeCounter === 1 ? [...subLabels] : [],
+        base_name: subGrp.name,
+        visible_profile_ids: [...cumulative, ...subGrp.profile_ids],
+        existing_profile_ids: [...cumulative],
+        new_profile_ids: [...subGrp.profile_ids],
+        constraint_notes: [],
+      });
+    }
+    for (const pid of subGrp.profile_ids) cumulative.push(pid);
+  }
+
+  // Defer any floating profiles to a step where they physically attach to visible existing profiles
+  const placedSoFar = new Set();
+  const fullAdj = buildUndirectedAdj(allJoints);
+  const cleanSteps = [];
+  for (let i = 0; i < rawSteps.length; i++) {
+    const st = rawSteps[i];
+    if (st.step_kind === 'subassembly') {
+      const { components } = getConnectedComponents(st.new_profile_ids, allJoints);
+      if (components.length > 1) {
+        st.new_profile_ids = [...components[0]];
+        st.visible_profile_ids = [...components[0]];
+        const rest = components.slice(1).flat();
+        if (i + 1 < rawSteps.length) rawSteps[i + 1].new_profile_ids.push(...rest);
+        else rawSteps.push({ ...st, id: `${st.id}_rest`, step_kind: 'merge', kind: 'merge', base_name: '补充连接件合拢', new_profile_ids: rest, existing_profile_ids: [], visible_profile_ids: [] });
+      }
+    } else {
+      const attached = [];
+      const deferred = [];
+      const avail = new Set(placedSoFar);
+      const pending = new Set(st.new_profile_ids);
+      let progressed = true;
+      while (progressed) {
+        progressed = false;
+        for (const pid of Array.from(pending)) {
+          const ok = Array.from(fullAdj.get(pid) || []).some((nb) => avail.has(nb));
+          if (ok) {
+            attached.push(pid);
+            avail.add(pid);
+            pending.delete(pid);
+            progressed = true;
+          }
+        }
+      }
+      for (const pid of pending) deferred.push(pid);
+      if (deferred.length > 0 && i + 1 < rawSteps.length) {
+        rawSteps[i + 1].new_profile_ids.push(...deferred);
+      } else if (deferred.length > 0) {
+        attached.push(...deferred);
+      }
+      st.new_profile_ids = attached;
+      st.existing_profile_ids = Array.from(placedSoFar);
+      st.visible_profile_ids = [...st.existing_profile_ids, ...st.new_profile_ids];
+    }
+    if (st.new_profile_ids.length > 0) {
+      cleanSteps.push(st);
+      for (const pid of st.new_profile_ids) placedSoFar.add(pid);
+    }
+  }
+
+  void dagEdges;
+  void jointsById;
+  void hasCycle;
+  assignJointsToSteps(cleanSteps, annotatedJoints);
+  return cleanSteps;
+}
+
+/**
+ * Build full AssemblyPlan with physical DAG, deadlock warnings,
+ * physics-driven independent subassemblies & merge steps, and manual override support.
  */
 export function buildAssemblyPlan(model, joints = [], annotations = {}, compileResult = null, assemblyOverrides = null) {
   const profiles = model?.profiles || [];
@@ -601,16 +1120,14 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   const profileStepOverrides = overrides.profile_step_map && typeof overrides.profile_step_map === 'object' ? overrides.profile_step_map : {};
   const requestedMode = overrides.span_axis_mode === 'X' || overrides.span_axis_mode === 'Z' ? overrides.span_axis_mode : 'auto';
 
-  // 1. Soft decomposition (dual-axis connectivity scoring or forced X/Z mode)
-  const { spanAxis, spanAxisMode, subassemblies, profileGroupMap, groupRankMap, axisWarnings } =
-    computeSoftDecomposition(profiles, joints, requestedMode);
+  // 1. Soft decomposition (used for fallback & explicit X/Z override)
+  const soft = computeSoftDecomposition(profiles, joints, requestedMode);
+  const warnings = [...(soft.axisWarnings || [])];
 
-  // 2. Build Hard-Constraint DAG
-  const dagNodes = [];
+  // 2. Build Hard-Constraint DAG (all physical rules, zero false C -> A reversals!)
+  const dagNodes = profiles.map((p) => `p:${String(p.id)}`);
   const dagEdges = [];
   const edgeSeen = new Set();
-  const warnings = [...(axisWarnings || [])];
-
   const addEdge = (from, to, rule, reason) => {
     if (from === to) return;
     const key = `${from}->${to}|${rule}`;
@@ -619,20 +1136,13 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     dagEdges.push({ from, to, rule, reason });
   };
 
-  for (const p of profiles) {
-    dagNodes.push(`p:${String(p.id)}`);
-  }
-
   const annotatedJoints = (joints || []).filter((j) => {
     const proc = annotations?.[j.joint_id]?.process;
     return proc === 'countersunk_long_screw' || proc === 'through_short_screw_fastener' || proc === 'double_whistle_hole';
   });
+  for (const j of annotatedJoints) dagNodes.push(`j:${j.joint_id}`);
 
-  for (const j of annotatedJoints) {
-    dagNodes.push(`j:${j.joint_id}`);
-  }
-
-  // Rule 1: Same-cavity orthogonal interference (short_before_long)
+  // Rule 1: Same-cavity orthogonal interference (short_before_long: B before A)
   const byDst = new Map();
   for (const j of annotatedJoints) {
     const proc = annotations[j.joint_id]?.process;
@@ -647,8 +1157,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     const windowMm = Math.max(15, base * 0.4);
     for (let i = 0; i < list.length; i++) {
       for (let k = i + 1; k < list.length; k++) {
-        const a = list[i];
-        const b = list[k];
+        const a = list[i], b = list[k];
         if (ORTHOGONAL_GROUP[a.dst_face] === ORTHOGONAL_GROUP[b.dst_face]) continue;
         if (Math.abs(Number(a.dst_offset_mm) - Number(b.dst_offset_mm)) >= windowMm) continue;
         const pa = annotations[a.joint_id].process;
@@ -662,7 +1171,9 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     }
   }
 
-  // Rule 2: 3D screw / wrench clearance channel obstruction (tool_clearance)
+  // Rule 2: 3D screw / wrench clearance & whistle slide-in clearance
+  // Note: tightened countersunk screw (A) sits recessed inside profile cavity and NEVER blocks C1/C2.
+  // Only a profile body obstructing the wrench channel / lateral slide path creates a hard edge (A -> C).
   for (const j of annotatedJoints) {
     const proc = annotations[j.joint_id]?.process;
     const srcP = profilesById.get(String(j.src_profile_id));
@@ -689,16 +1200,12 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     } else if (proc === 'double_whistle_hole') {
       const srcBase = getBaseModule(srcP.section_w, srcP.section_h);
       const slideLen = Math.max(35, base * 1.3);
+      const slideOutClearance = Math.max(25, base * 0.85);
       const awayDir = j.src_end === 'start' ? srcP.axis_y : scale(srcP.axis_y, -1);
       const srcEndPt = j.src_end === 'start' ? srcP.start_xyz : srcP.end_xyz;
       const activeFaces = getWhistleActiveNormals(annotations[j.joint_id], srcP, dstP);
       const relSlot = sub(j.contact_point_xyz, srcP.start_xyz);
 
-      // Rule 2a: Whistle connector body lateral slide-in clearance along dst T-slot (whistle_slide_clearance)
-      // Verified against whistle-single.mp4 & whistle-double.mp4: reserve lateral space outside src's actual
-      // opened face (distToSrcFace + max(25, base * 0.85)) so the whistle body (+ pre-threaded screw in C1)
-      // can drop into dst's T-slot and slide horizontally into the whistle hole without collision.
-      const slideOutClearance = Math.max(25, base * 0.85);
       const slidePlanePt = add(j.contact_point_xyz, scale(awayDir, Math.min(base * 0.3, srcP.length_mm * 0.15)));
       for (const { normal, halfDist } of activeFaces) {
         const align = dot(normal, dstP.axis_y);
@@ -715,7 +1222,6 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
         }
       }
 
-      // Rule 2b: Hex wrench clearance along src axis away from dst above the opened slot(s) (tool_clearance)
       const distStart = Math.min(18, srcP.length_mm * 0.25);
       const distHole = Math.min(33, srcP.length_mm * 0.4);
       const wrenchOff = Math.max(2.0, srcBase * 0.15);
@@ -723,10 +1229,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
         const isX = Math.abs(dot(normal, srcP.axis_x)) > 0.9;
         const perpAxis = isX ? srcP.axis_z : srcP.axis_x;
         const perpCoord = dot(relSlot, perpAxis);
-        const slotSurfacePt = add(
-          add(srcEndPt, scale(perpAxis, perpCoord)),
-          scale(normal, halfDist + wrenchOff)
-        );
+        const slotSurfacePt = add(add(srcEndPt, scale(perpAxis, perpCoord)), scale(normal, halfDist + wrenchOff));
         const p0 = add(slotSurfacePt, scale(awayDir, distStart));
         const p1 = add(slotSurfacePt, scale(awayDir, distHole + clearanceLen));
         for (const other of profiles) {
@@ -740,10 +1243,9 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     }
   }
 
-  // Rule 3: Whistle slot end-entry rule
-  // - Only applies when dstProfile uses preloaded nuts (20/40-series or unknown; 30-series uses post-insert nuts).
-  // - Only blocks when BOTH ends of dst are eventually closed.
-  const getSoftRank = (profileId) => groupRankMap.get(profileGroupMap.get(String(profileId))) ?? 999;
+  // Rule 3: Whistle slot end-entry rule (30-series post-insert exempt; 20/40-series preload enforced)
+  const getSoftRank = (pid) => soft.groupRankMap.get(soft.profileGroupMap.get(String(pid))) ?? 999;
+  const whistleBarriers = [];
   for (const j of annotatedJoints) {
     if (annotations[j.joint_id]?.process !== 'double_whistle_hole') continue;
     const dstP = profilesById.get(String(j.dst_profile_id));
@@ -753,7 +1255,12 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     const startBlocker = findEndBlockerProfile(dstP, 'start', exclude, profiles);
     const endBlocker = findEndBlockerProfile(dstP, 'end', exclude, profiles);
     if (startBlocker && endBlocker) {
-      // Only constrain against the blocker installed later so open-first side stays flexible
+      whistleBarriers.push({
+        joint_id: j.joint_id,
+        dst_profile_id: String(dstP.id),
+        start_blocker_id: String(startBlocker.id),
+        end_blocker_id: String(endBlocker.id),
+      });
       const rStart = getSoftRank(startBlocker.id);
       const rEnd = getSoftRank(endBlocker.id);
       const laterBlocker = rStart >= rEnd ? startBlocker : endBlocker;
@@ -781,239 +1288,110 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     }
   }
 
-  // 4. Build executable steps from soft groups, splitting subassemblies if internal hard edges exist!
-  const rawSteps = [];
-  const profileToStepIdx = new Map();
-  const jointToStepIdx = new Map();
+  // 4. Plan steps: prefer physics-driven subassembly planner when in 'auto' mode
+  let plannedSteps = null;
+  let finalSubassemblies = soft.subassemblies;
+  let finalSpanAxis = soft.spanAxis;
 
-  const assignedSoFar = new Set();
-  for (const subGrp of subassemblies) {
-    const memberSet = new Set(subGrp.profile_ids);
-    const availableSet = new Set([...assignedSoFar, ...memberSet]);
-    // Include joints whose endpoints are both present by the time this group runs
-    const groupJoints = annotatedJoints.filter(
-      (j) =>
-        availableSet.has(String(j.src_profile_id)) &&
-        availableSet.has(String(j.dst_profile_id)) &&
-        (memberSet.has(String(j.src_profile_id)) || memberSet.has(String(j.dst_profile_id)))
+  if (requestedMode === 'auto' && !hasCycle) {
+    const physPlan = buildPhysicsDrivenSteps(
+      profiles, joints, annotatedJoints, annotations, dagEdges, whistleBarriers, jointsById, profilesById
     );
-    const groupJointSet = new Set(groupJoints.map((j) => `j:${j.joint_id}`));
-
-    // Build profile-level precedence inside this group derived from hard edges
-    const internalProfEdges = [];
-    for (const e of dagEdges) {
-      if (e.rule === 'short_before_long' && groupJointSet.has(e.from) && groupJointSet.has(e.to)) {
-        const jFrom = jointsById.get(e.from.slice(2));
-        const jTo = jointsById.get(e.to.slice(2));
-        if (jFrom && jTo) {
-          const fromPid = memberSet.has(String(jFrom.src_profile_id)) ? String(jFrom.src_profile_id) : null;
-          const toPid = memberSet.has(String(jTo.src_profile_id)) ? String(jTo.src_profile_id) : null;
-          if (fromPid && toPid && fromPid !== toPid) {
-            internalProfEdges.push({ from: fromPid, to: toPid, edge: e });
-          }
-        }
-      } else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') && groupJointSet.has(e.from) && e.to.startsWith('p:')) {
-        const jFrom = jointsById.get(e.from.slice(2));
-        const toPid = e.to.slice(2);
-        if (jFrom && memberSet.has(toPid)) {
-          const fromPid = memberSet.has(String(jFrom.src_profile_id))
-            ? String(jFrom.src_profile_id)
-            : (memberSet.has(String(jFrom.dst_profile_id)) ? String(jFrom.dst_profile_id) : null);
-          if (fromPid && fromPid !== toPid) {
-            internalProfEdges.push({ from: fromPid, to: toPid, edge: e });
-          }
-        }
-      }
-    }
-
-    // Compute longest topological level per profile inside this group
-    const levelMap = new Map();
-    for (const pid of subGrp.profile_ids) levelMap.set(pid, 0);
-    for (let iter = 0; iter < subGrp.profile_ids.length + 1; iter++) {
-      let changed = false;
-      for (const pe of internalProfEdges) {
-        const nf = (levelMap.get(pe.from) || 0) + 1;
-        if (nf > (levelMap.get(pe.to) || 0)) {
-          levelMap.set(pe.to, nf);
-          changed = true;
-        }
-      }
-      if (!changed) break;
-    }
-
-    const maxLevel = Math.max(0, ...levelMap.values());
-    if (maxLevel === 0) {
-      rawSteps.push({
-        id: subGrp.id,
-        kind: subGrp.kind,
-        base_name: subGrp.name,
-        profile_ids: [...subGrp.profile_ids],
-        joint_ids: groupJoints.map((j) => j.joint_id),
-        constraint_notes: [],
-      });
-    } else {
-      const buckets = [];
-      for (let lv = 0; lv <= maxLevel; lv++) {
-        buckets.push({
-          id: `${subGrp.id}_part_${lv + 1}`,
-          kind: subGrp.kind,
-          base_name: `${subGrp.name} (${lv + 1}/${maxLevel + 1})`,
-          profile_ids: [],
-          joint_ids: [],
-          constraint_notes: internalProfEdges
-            .filter((pe) => (levelMap.get(pe.to) || 0) === lv)
-            .map((pe) => pe.edge.reason),
-        });
-      }
-      for (const pid of subGrp.profile_ids) {
-        const lv = Math.min(maxLevel, levelMap.get(pid) || 0);
-        buckets[lv].profile_ids.push(pid);
-      }
-      for (const j of groupJoints) {
-        const lv = Math.max(levelMap.get(String(j.src_profile_id)) || 0, levelMap.get(String(j.dst_profile_id)) || 0);
-        buckets[Math.min(maxLevel, lv)].joint_ids.push(j.joint_id);
-      }
-      for (const b of buckets) {
-        if (b.profile_ids.length > 0 || b.joint_ids.length > 0) rawSteps.push(b);
-      }
-    }
-    for (const pid of subGrp.profile_ids) assignedSoFar.add(pid);
-  }
-
-  // Apply global hard-constraint enforcement across soft groups (only when DAG is acyclic)
-  if (!hasCycle && rawSteps.length > 0 && dagEdges.length > 0) {
-    const getStepIdxMap = () => {
-      const pMap = new Map();
-      rawSteps.forEach((st, idx) => {
-        for (const pid of st.profile_ids) pMap.set(pid, idx);
-      });
-      return pMap;
-    };
-    const moveProfileToStep = (pid, targetIdx) => {
-      const pMap = getStepIdxMap();
-      const curIdx = pMap.get(pid);
-      if (curIdx === undefined) return false;
-      if (targetIdx === curIdx) return false;
-      rawSteps[curIdx].profile_ids = rawSteps[curIdx].profile_ids.filter((x) => x !== pid);
-      while (rawSteps.length <= targetIdx) {
-        rawSteps.push({
-          id: `auto_split_${rawSteps.length + 1}`,
-          kind: rawSteps[Math.min(curIdx, rawSteps.length - 1)]?.kind || 'merge',
-          base_name: `后续锁紧步骤 ${rawSteps.length + 1}`,
-          profile_ids: [],
-          joint_ids: [],
-          constraint_notes: [],
-        });
-      }
-      rawSteps[targetIdx].profile_ids.push(pid);
-      return true;
-    };
-
-    for (let iter = 0; iter < 24; iter++) {
-      let changed = false;
-      const pMap = getStepIdxMap();
-      for (const e of dagEdges) {
-        if (e.rule === 'short_before_long') {
-          const jA = jointsById.get(e.from.slice(2));
-          const jB = jointsById.get(e.to.slice(2));
-          if (!jA || !jB) continue;
-          const sA = Math.max(pMap.get(String(jA.src_profile_id)) ?? 0, pMap.get(String(jA.dst_profile_id)) ?? 0);
-          const sB = Math.max(pMap.get(String(jB.src_profile_id)) ?? 0, pMap.get(String(jB.dst_profile_id)) ?? 0);
-          if (sA >= sB) {
-            // Delay the long-screw src beam until strictly after the short-screw joint's step
-            const longSrc = String(jB.src_profile_id);
-            const target = sA + 1;
-            if (longSrc !== String(jA.src_profile_id) && longSrc !== String(jA.dst_profile_id)) {
-              if (moveProfileToStep(longSrc, target)) {
-                rawSteps[target].constraint_notes = rawSteps[target].constraint_notes || [];
-                rawSteps[target].constraint_notes.push(e.reason);
-                changed = true;
-              }
-            }
-          }
-        } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') {
-          const jA = jointsById.get(e.from.slice(2));
-          const blockerPid = e.to.slice(2);
-          if (!jA || !pMap.has(blockerPid)) continue;
-          const sA = Math.max(pMap.get(String(jA.src_profile_id)) ?? 0, pMap.get(String(jA.dst_profile_id)) ?? 0);
-          const sB = pMap.get(blockerPid);
-          if (sA >= sB && blockerPid !== String(jA.src_profile_id) && blockerPid !== String(jA.dst_profile_id)) {
-            const target = sA + 1;
-            if (moveProfileToStep(blockerPid, target)) {
-              rawSteps[target].constraint_notes = rawSteps[target].constraint_notes || [];
-              rawSteps[target].constraint_notes.push(e.reason);
-              changed = true;
-            }
-          }
-        }
-      }
-      if (!changed) break;
+    if (physPlan && physPlan.steps.length > 0) {
+      plannedSteps = physPlan.steps;
+      finalSubassemblies = physPlan.subassemblies;
+      finalSpanAxis = physPlan.spanAxis;
     }
   }
+  if (!plannedSteps) {
+    plannedSteps = buildAxisSteps(soft.subassemblies, annotatedJoints, dagEdges, jointsById, joints, hasCycle);
+  }
 
-  // Apply manual profile-to-step overrides if any
-  if (Object.keys(profileStepOverrides).length > 0 && rawSteps.length > 0) {
+  // 5. Apply optional user manual profile-to-step overrides safely (keep zero empty steps!)
+  if (Object.keys(profileStepOverrides).length > 0 && plannedSteps.length > 0) {
     const stepByPid = new Map();
-    rawSteps.forEach((st, idx) => {
-      for (const pid of st.profile_ids) stepByPid.set(pid, idx);
+    plannedSteps.forEach((st, idx) => {
+      for (const pid of st.new_profile_ids) stepByPid.set(String(pid), idx);
     });
     for (const [pid, targetOneBased] of Object.entries(profileStepOverrides)) {
       if (!profilesById.has(String(pid))) continue;
       const curIdx = stepByPid.get(String(pid));
-      const targetIdx = Math.max(0, Math.min(rawSteps.length - 1, Number(targetOneBased) - 1));
+      const targetIdx = Math.max(0, Math.min(plannedSteps.length - 1, Number(targetOneBased) - 1));
       if (curIdx === undefined || curIdx === targetIdx) continue;
-      rawSteps[curIdx].profile_ids = rawSteps[curIdx].profile_ids.filter((x) => x !== String(pid));
-      rawSteps[targetIdx].profile_ids.push(String(pid));
+      plannedSteps[curIdx].new_profile_ids = plannedSteps[curIdx].new_profile_ids.filter((x) => x !== String(pid));
+      plannedSteps[curIdx].visible_profile_ids = plannedSteps[curIdx].visible_profile_ids.filter((x) => x !== String(pid));
+      plannedSteps[targetIdx].new_profile_ids.push(String(pid));
+      if (!plannedSteps[targetIdx].visible_profile_ids.includes(String(pid))) {
+        plannedSteps[targetIdx].visible_profile_ids.push(String(pid));
+      }
       stepByPid.set(String(pid), targetIdx);
     }
+    plannedSteps = plannedSteps.filter((st) => st.new_profile_ids.length > 0);
+    assignJointsToSteps(plannedSteps, annotatedJoints);
   }
 
-  // Remove empty steps & assign final profileToStepIdx
-  const nonEmptySteps = rawSteps.filter((st) => st.profile_ids.length > 0 || st.joint_ids.length > 0);
-  nonEmptySteps.forEach((st, idx) => {
-    st.joint_ids = [];
-    for (const pid of st.profile_ids) profileToStepIdx.set(pid, idx);
-  });
-
-  // Assign every annotated joint to max(step(src), step(dst))
-  for (const j of annotatedJoints) {
-    const sIdx = profileToStepIdx.get(String(j.src_profile_id)) ?? 0;
-    const dIdx = profileToStepIdx.get(String(j.dst_profile_id)) ?? 0;
-    const targetIdx = Math.max(sIdx, dIdx);
-    if (nonEmptySteps[targetIdx]) {
-      nonEmptySteps[targetIdx].joint_ids.push(j.joint_id);
-      jointToStepIdx.set(j.joint_id, targetIdx);
-    }
-  }
-
-  // Final pass: build rich step objects with cumulative profiles, hardware, and constraint notes
+  // 6. Final step objects with unified metadata (zero empty steps guaranteed!)
+  const profileToStepIdx = new Map();
+  const jointToStepIdx = new Map();
   const cumulative = [];
-  const finalSteps = nonEmptySteps.map((st, idx) => {
-    for (const pid of st.profile_ids) cumulative.push(pid);
-    const title = stepTitleOverrides[st.id] || st.base_name;
+
+  const nonEmpty = plannedSteps.filter((st) => (st.new_profile_ids || []).length > 0);
+  const finalSteps = nonEmpty.map((st, idx) => {
+    const newIds = st.new_profile_ids.map(String);
+    const existingIds = (st.existing_profile_ids || []).map(String);
+    const visibleIds = Array.from(new Set((st.visible_profile_ids || [...existingIds, ...newIds]).map(String)));
+    for (const pid of newIds) {
+      if (!cumulative.includes(pid)) cumulative.push(pid);
+      if (!profileToStepIdx.has(pid)) profileToStepIdx.set(pid, idx);
+    }
+    const jids = (st.joint_ids || []).filter((jid) => {
+      const j = jointsById.get(jid);
+      return j && visibleIds.includes(String(j.src_profile_id)) && visibleIds.includes(String(j.dst_profile_id));
+    });
+    for (const jid of jids) jointToStepIdx.set(jid, idx);
+
     const activeNotes = [...new Set(st.constraint_notes || [])];
     for (const e of dagEdges) {
-      if (e.rule === 'short_before_long' && st.joint_ids.includes(e.to.slice(2))) {
-        activeNotes.push(e.reason);
-      } else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') && st.joint_ids.includes(e.from.slice(2))) {
+      if (e.rule === 'short_before_long' && jids.includes(e.to.slice(2))) activeNotes.push(e.reason);
+      else if ((e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') && jids.includes(e.from.slice(2))) {
         activeNotes.push(e.reason);
       }
     }
+
+    const title = stepTitleOverrides[st.id] || st.base_name;
     return {
       step_index: idx + 1,
       id: st.id,
-      kind: st.kind,
+      kind: st.kind || st.step_kind || 'subassembly',
+      step_kind: st.step_kind || 'subassembly',
+      subassembly_id: st.subassembly_id || st.id,
+      subassembly_label: st.subassembly_label || title,
+      merged_subassemblies: Array.isArray(st.merged_subassemblies) ? [...st.merged_subassemblies] : [],
       title,
-      profile_ids: st.profile_ids,
+      profile_ids: newIds,
+      new_profile_ids: newIds,
+      existing_profile_ids: existingIds,
+      visible_profile_ids: visibleIds,
       cumulative_profile_ids: [...cumulative],
-      joint_ids: st.joint_ids,
-      hardware: summarizeHardwareForJoints(st.joint_ids, jointsById, annotations, profilesById, compileResult),
+      joint_ids: jids,
+      hardware: summarizeHardwareForJoints(jids, jointsById, annotations, profilesById, compileResult),
       constraint_notes: [...new Set(activeNotes)],
-      has_cycle_warning: hasCycle && cycles.some((cyc) => cyc.some((n) => (n.startsWith('p:') ? st.profile_ids.includes(n.slice(2)) : st.joint_ids.includes(n.slice(2))))),
+      has_cycle_warning: hasCycle && cycles.some((cyc) => cyc.some((n) => (n.startsWith('p:') ? newIds.includes(n.slice(2)) : jids.includes(n.slice(2))))),
     };
   });
 
-  // Check if any hard constraint is violated in final step indices (e.g. due to manual override)
+  // Final violation check (e.g. if user overrode manual step ordering)
+  // Use arrival step for end-cap profiles that are pre-built independently and merged later
+  const mergeArrivalStep = new Map();
+  finalSteps.forEach((st, idx) => {
+    if (st.step_kind === 'merge') {
+      for (const pid of st.new_profile_ids) mergeArrivalStep.set(String(pid), idx);
+    }
+  });
+  const checkBlockerStep = (pid) => {
+    const k = String(pid);
+    return mergeArrivalStep.has(k) ? mergeArrivalStep.get(k) : profileToStepIdx.get(k);
+  };
   for (const e of dagEdges) {
     if (e.rule === 'short_before_long') {
       const a = jointToStepIdx.get(e.from.slice(2));
@@ -1023,7 +1401,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
       }
     } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') {
       const a = jointToStepIdx.get(e.from.slice(2));
-      const b = profileToStepIdx.get(e.to.slice(2));
+      const b = checkBlockerStep(e.to.slice(2));
       if (a !== undefined && b !== undefined && a > b) {
         warnings.push(`步骤顺序违反物理约束：${e.reason}（当前第 ${a + 1} 步晚于第 ${b + 1} 步）`);
       }
@@ -1031,16 +1409,12 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   }
 
   return {
-    schema_version: '1.0',
-    span_axis_mode: spanAxisMode,
-    primary_span_axis: spanAxis,
-    subassemblies,
+    schema_version: '2.0',
+    span_axis_mode: soft.spanAxisMode,
+    primary_span_axis: finalSpanAxis,
+    subassemblies: finalSubassemblies,
     steps: finalSteps,
-    dag: {
-      nodes: dagNodes,
-      edges: dagEdges,
-      cycles,
-    },
+    dag: { nodes: dagNodes, edges: dagEdges, cycles },
     warnings: [...new Set(warnings)],
   };
 }

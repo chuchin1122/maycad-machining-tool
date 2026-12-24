@@ -1552,6 +1552,30 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
 }
 .mig-detail-box div + div { margin-top: 4px; }
 
+.step-kind-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  line-height: 1.4;
+}
+.step-kind-pill.sub {
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
+  border: 1px solid rgba(129, 140, 248, 0.5);
+}
+.step-kind-pill.merge {
+  background: rgba(20, 184, 166, 0.2);
+  color: #99f6e4;
+  border: 1px solid rgba(45, 212, 191, 0.5);
+}
+.step-merge-info {
+  font-size: 11px;
+  color: #99f6e4;
+  margin-top: 3px;
+}
+
 .manual-preview-host {
   display: flex;
   flex-direction: column;
