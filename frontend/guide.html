@@ -3,15 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>连接工艺演示指引</title>
+  <title>铝型材安装说明书库</title>
   <meta name="theme-color" content="#0f172a" />
   <style>
     :root {
       --bg: #0f172a;
       --surface: #1e293b;
+      --surface-hover: #263449;
       --border: #334155;
       --text: #f8fafc;
       --muted: #94a3b8;
+      --accent: #3b82f6;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -21,49 +23,302 @@
       font-family: 'Microsoft YaHei', 'PingFang SC', 'SimHei', -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
-    .page {
-      max-width: 560px;
+    .hidden { display: none !important; }
+
+    /* Shared container */
+    .shell {
+      max-width: 960px;
       margin: 0 auto;
-      padding: 16px 14px 28px;
+      padding: 16px 14px 32px;
+      min-height: 100dvh;
       display: flex;
       flex-direction: column;
       gap: 14px;
-      min-height: 100dvh;
     }
-    .header {
+    .shell.detail-mode {
+      max-width: 600px;
+      padding-bottom: 24px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #e2e8f0;
+      border-radius: 9px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+    }
+    .btn:hover { background: var(--surface-hover); border-color: #475569; }
+    .btn:active { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover { background: #2563eb; border-color: #2563eb; }
+    .btn-xs {
+      padding: 4px 9px;
+      font-size: 11.5px;
+      border-radius: 7px;
+      color: #cbd5e1;
+      background: rgba(15, 23, 42, 0.72);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%) translateY(14px);
+      background: #10b981;
+      color: #052e16;
+      font-size: 13px;
+      font-weight: 700;
+      padding: 9px 16px;
+      border-radius: 999px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+      z-index: 200;
+      white-space: nowrap;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    /* ================= Mode A: Directory View ================= */
+    .dir-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .dir-title {
+      font-size: 22px;
+      font-weight: 800;
+      line-height: 1.25;
+      color: #f8fafc;
+    }
+    .dir-subtitle {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.4;
+    }
+    .dir-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .search-box {
+      position: relative;
       display: flex;
       align-items: center;
+    }
+    .search-input {
+      width: 100%;
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0b1220;
+      color: var(--text);
+      padding: 0 36px 0 14px;
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .search-input::placeholder { color: #64748b; }
+    .search-clear {
+      position: absolute;
+      right: 8px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: none;
+      background: #334155;
+      color: #e2e8f0;
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .cat-pills {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .cat-pill {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #cbd5e1;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .cat-pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .catalog-grid {
+      display: grid;
+      grid-template-columns: repeat(1, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (min-width: 480px) {
+      .catalog-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (min-width: 780px) {
+      .catalog-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    }
+    .guide-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
       gap: 10px;
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .guide-card:hover {
+      background: var(--surface-hover);
+      border-color: #475569;
+      transform: translateY(-1px);
+    }
+    .guide-card:active { transform: scale(0.985); }
+    .guide-card-stripe {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4px;
+    }
+    .guide-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-left: 4px;
     }
     .code-badge {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-width: 40px;
-      height: 30px;
-      padding: 0 10px;
+      min-width: 38px;
+      height: 28px;
+      padding: 0 9px;
       border-radius: 8px;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 800;
       color: #ffffff;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.3px;
       flex-shrink: 0;
     }
-    .header-text {
+    .card-body {
+      padding-left: 4px;
       display: flex;
       flex-direction: column;
-      gap: 2px;
-      min-width: 0;
+      gap: 4px;
+      min-height: 52px;
     }
-    .title {
-      font-size: 18px;
+    .card-title {
+      font-size: 16px;
+      font-weight: 800;
+      color: #f8fafc;
+      line-height: 1.3;
+    }
+    .card-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .card-footer {
+      padding-left: 4px;
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      color: #94a3b8;
+    }
+    .video-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .empty-state {
+      grid-column: 1 / -1;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .dir-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid rgba(51, 65, 85, 0.7);
+      text-align: center;
+      font-size: 11.5px;
+      color: #64748b;
+    }
+
+    /* ================= Mode B: Detail View ================= */
+    .detail-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .detail-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .detail-title {
+      font-size: 19px;
       font-weight: 800;
       line-height: 1.25;
       color: #f8fafc;
     }
-    .subtitle {
+    .detail-subtitle {
       font-size: 12px;
       color: var(--muted);
+      margin-top: 2px;
     }
     .player-card {
       background: #020617;
@@ -107,11 +362,7 @@
       font-size: 20px;
       color: #94a3b8;
     }
-    .missing-title {
-      font-size: 15px;
-      font-weight: 700;
-      color: #e2e8f0;
-    }
+    .missing-title { font-size: 15px; font-weight: 700; color: #e2e8f0; }
     .missing-path {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 12px;
@@ -122,11 +373,7 @@
       padding: 6px 10px;
       word-break: break-all;
     }
-    .missing-hint {
-      font-size: 12px;
-      color: #94a3b8;
-      line-height: 1.5;
-    }
+    .missing-hint { font-size: 12px; color: #94a3b8; line-height: 1.5; }
     .steps-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -136,23 +383,14 @@
       flex-direction: column;
       gap: 10px;
     }
-    .steps-heading {
-      font-size: 13px;
-      font-weight: 700;
-      color: #cbd5e1;
-    }
-    .step-list {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 9px;
-    }
+    .steps-heading { font-size: 13px; font-weight: 700; color: #cbd5e1; }
+    .step-list { list-style: none; display: flex; flex-direction: column; gap: 9px; }
     .step-item {
       display: flex;
       align-items: flex-start;
       gap: 10px;
       font-size: 14px;
-      line-height: 1.48;
+      line-height: 1.5;
       color: #e2e8f0;
     }
     .step-num {
@@ -168,120 +406,321 @@
       flex-shrink: 0;
       margin-top: 1px;
     }
-    .tabs-bar {
+    .detail-switcher {
       margin-top: auto;
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 8px;
-      padding-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 6px;
     }
-    .tab-btn {
+    .prev-next-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .prev-next-row .btn { flex: 1; }
+    .capsule-rail {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 2px 2px 6px;
+      scroll-behavior: smooth;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+    .capsule-rail::-webkit-scrollbar { display: none; }
+    .capsule-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: #cbd5e1;
-      border-radius: 12px;
-      padding: 10px 6px;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 3px;
+      border-radius: 999px;
+      padding: 7px 13px;
+      font-size: 12.5px;
+      font-weight: 600;
       font-family: inherit;
-      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
-    }
-    .tab-btn:active { transform: scale(0.97); }
-    .tab-code {
-      font-size: 14px;
-      font-weight: 800;
-      letter-spacing: 0.3px;
-    }
-    .tab-name {
-      font-size: 11px;
-      color: var(--muted);
+      cursor: pointer;
       white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease;
     }
-    .tab-btn.active {
-      color: #ffffff;
-      border-width: 1.5px;
-    }
-    .tab-btn.active .tab-name {
-      color: rgba(255, 255, 255, 0.9);
-    }
+    .capsule-btn strong { font-weight: 800; }
+    .capsule-btn.active { color: #ffffff; border-width: 1.5px; }
   </style>
 </head>
 <body>
-  <main class="page">
-    <header class="header">
-      <span id="codeBadge" class="code-badge">A</span>
-      <div class="header-text">
-        <h1 id="guideTitle" class="title">长螺丝沉头孔</h1>
-        <div class="subtitle">铝型材框架组装 · 连接工艺演示</div>
-      </div>
-    </header>
+  <main id="appShell" class="shell">
+    <!-- Mode A: Library Directory View -->
+    <section id="directoryView" class="hidden" style="display:flex;flex-direction:column;gap:14px;flex:1;">
+      <header class="dir-header">
+        <div>
+          <h1 class="dir-title">铝型材安装说明书库</h1>
+          <p class="dir-subtitle">连接工艺与常用配件安装视频演示 · 支持手机扫码与一键转发客户</p>
+        </div>
+        <button id="btnCopyLibrary" class="btn btn-primary" type="button">复制库链接</button>
+      </header>
 
-    <section class="player-card">
-      <video id="guideVideo" autoplay muted loop playsinline controls preload="metadata"></video>
-      <div id="missingBox" class="missing-box">
-        <div class="missing-icon">▶</div>
-        <div class="missing-title">演示视频尚未上传</div>
-        <div id="missingPath" class="missing-path">./assets/guides/long-screw.mp4</div>
-        <div class="missing-hint">将对应 MP4 文件放入上述目录后刷新本页即可自动播放，下方步骤要点仍可先行参考。</div>
+      <div class="dir-controls">
+        <div class="search-box">
+          <input id="searchInput" class="search-input" type="search" placeholder="搜索标题、编号或标签（如：口哨、弹扣、A）..." autocomplete="off" />
+          <button id="btnClearSearch" class="search-clear hidden" type="button" aria-label="清空搜索">×</button>
+        </div>
+        <div id="categoryPills" class="cat-pills hidden"></div>
       </div>
+
+      <div id="catalogGrid" class="catalog-grid"></div>
+
+      <footer class="dir-footer">共 <span id="catalogCount">0</span> 项安装指南 · 微信 / 手机浏览器直接播放</footer>
     </section>
 
-    <section class="steps-card">
-      <div class="steps-heading">安装要点</div>
-      <ol id="stepList" class="step-list"></ol>
-    </section>
+    <!-- Mode B: Single Guide Detail View -->
+    <section id="detailView" class="hidden" style="display:flex;flex-direction:column;gap:14px;flex:1;">
+      <nav class="detail-nav">
+        <button id="btnBackToDir" class="btn" type="button">← 全部指南</button>
+        <button id="btnCopyDetail" class="btn btn-primary" type="button">复制分享链接</button>
+      </nav>
 
-    <nav id="tabsBar" class="tabs-bar" aria-label="切换连接工艺演示"></nav>
+      <header class="detail-header">
+        <span id="codeBadge" class="code-badge">A</span>
+        <div style="min-width:0;">
+          <h1 id="guideTitle" class="detail-title">长螺丝沉头孔</h1>
+          <div id="guideSubtitle" class="detail-subtitle">铝型材框架组装 · 安装演示</div>
+        </div>
+      </header>
+
+      <section class="player-card">
+        <video id="guideVideo" autoplay muted loop playsinline controls preload="metadata"></video>
+        <div id="missingBox" class="missing-box">
+          <div class="missing-icon">▶</div>
+          <div class="missing-title">演示视频尚未上传</div>
+          <div id="missingPath" class="missing-path">./assets/guides/long-screw.mp4</div>
+          <div class="missing-hint">将对应 MP4 文件放入上述目录后刷新本页即可自动播放，下方安装要点仍可先行参考。</div>
+        </div>
+      </section>
+
+      <section class="steps-card">
+        <div class="steps-heading">安装要点</div>
+        <ol id="stepList" class="step-list"></ol>
+      </section>
+
+      <div class="detail-switcher">
+        <div class="prev-next-row">
+          <button id="btnPrevGuide" class="btn" type="button">← 上一项</button>
+          <button id="btnNextGuide" class="btn" type="button">下一项 →</button>
+        </div>
+        <nav id="capsuleRail" class="capsule-rail" aria-label="切换安装指南"></nav>
+      </div>
+    </section>
   </main>
 
-  <script type="module">
-    import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER } from './core/qrcode_svg.js';
+  <div id="toast" class="toast" role="status" aria-live="polite">已复制链接，可直接发给客户</div>
 
+  <script type="module">
+    import {
+      GUIDE_CATALOG,
+      GUIDE_CATEGORIES,
+      buildPublicGuideUrl,
+      getGuideByCode,
+      getAvailableCategories,
+      filterGuideCatalog,
+    } from './core/guide_catalog.js';
+
+    const appShell = document.getElementById('appShell');
+    const directoryView = document.getElementById('directoryView');
+    const detailView = document.getElementById('detailView');
+    const searchInput = document.getElementById('searchInput');
+    const btnClearSearch = document.getElementById('btnClearSearch');
+    const categoryPills = document.getElementById('categoryPills');
+    const catalogGrid = document.getElementById('catalogGrid');
+    const catalogCount = document.getElementById('catalogCount');
+    const btnCopyLibrary = document.getElementById('btnCopyLibrary');
+
+    const btnBackToDir = document.getElementById('btnBackToDir');
+    const btnCopyDetail = document.getElementById('btnCopyDetail');
     const codeBadge = document.getElementById('codeBadge');
     const guideTitle = document.getElementById('guideTitle');
+    const guideSubtitle = document.getElementById('guideSubtitle');
     const guideVideo = document.getElementById('guideVideo');
     const missingBox = document.getElementById('missingBox');
     const missingPath = document.getElementById('missingPath');
     const stepList = document.getElementById('stepList');
-    const tabsBar = document.getElementById('tabsBar');
+    const btnPrevGuide = document.getElementById('btnPrevGuide');
+    const btnNextGuide = document.getElementById('btnNextGuide');
+    const capsuleRail = document.getElementById('capsuleRail');
+    const toastEl = document.getElementById('toast');
 
-    function getCodeFromQuery() {
-      const raw = new URLSearchParams(window.location.search).get('v') || 'A';
-      const upper = raw.trim().toUpperCase();
-      return GUIDE_PROCESS_META[upper] ? upper : 'A';
+    let activeCategory = 'all';
+    let currentDetailCode = null;
+    let toastTimer = null;
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
     }
 
-    function selectCode(code, pushUrl = true) {
-      const meta = GUIDE_PROCESS_META[code] || GUIDE_PROCESS_META.A;
-      if (pushUrl) {
-        const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set('v', meta.code);
-        window.history.replaceState({}, '', nextUrl.toString());
+    function showToast(msg = '已复制链接，可直接发给客户') {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+    }
+
+    async function copyShareUrl(url) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(url);
+          showToast('已复制链接，可直接发给客户');
+          return;
+        }
+      } catch (_) {}
+      // WeChat / non-HTTPS fallback
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, url.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          showToast('已复制链接，可直接发给客户');
+          return;
+        }
+      } catch (_) {}
+      window.prompt('请长按复制以下链接发给客户：', url);
+    }
+
+    function getQueryCode() {
+      const raw = new URLSearchParams(window.location.search).get('v');
+      if (!raw) return null;
+      return getGuideByCode(raw)?.code || null;
+    }
+
+    function renderCategoryPills() {
+      const avail = getAvailableCategories(GUIDE_CATALOG, GUIDE_CATEGORIES);
+      if (avail.length <= 1) {
+        categoryPills.classList.add('hidden');
+        return;
+      }
+      categoryPills.classList.remove('hidden');
+      const items = [{ id: 'all', label: '全部' }, ...avail];
+      categoryPills.innerHTML = items
+        .map(
+          (cat) =>
+            `<button type="button" class="cat-pill${activeCategory === cat.id ? ' active' : ''}" data-cat="${esc(cat.id)}">${esc(cat.label)}</button>`
+        )
+        .join('');
+    }
+
+    function renderDirectoryCards() {
+      const query = searchInput.value || '';
+      btnClearSearch.classList.toggle('hidden', !query.trim());
+      const list = filterGuideCatalog({ category: activeCategory, query }, GUIDE_CATALOG);
+      catalogCount.textContent = String(list.length);
+
+      if (!list.length) {
+        catalogGrid.innerHTML = `<div class="empty-state">未找到匹配的安装指南，请尝试清空关键词或切换分类。</div>`;
+        return;
       }
 
-      document.title = `[${meta.code}] ${meta.title} · 连接工艺演示`;
-      codeBadge.textContent = meta.code;
-      codeBadge.style.background = meta.color;
-      guideTitle.textContent = meta.title;
+      const catLabelMap = Object.fromEntries(GUIDE_CATEGORIES.map((c) => [c.id, c.label]));
+      catalogGrid.innerHTML = list
+        .map((item) => {
+          const catLabel = catLabelMap[item.category] || '';
+          return (
+            `<article class="guide-card" data-open-code="${esc(item.code)}" role="button" tabindex="0">` +
+            `<span class="guide-card-stripe" style="background:${esc(item.accentColor)}"></span>` +
+            `<div class="guide-card-top">` +
+            `<span class="code-badge" style="background:${esc(item.accentColor)}">${esc(item.code)}</span>` +
+            `<button type="button" class="btn btn-xs" data-copy-code="${esc(item.code)}">复制链接</button>` +
+            `</div>` +
+            `<div class="card-body">` +
+            `<div class="card-title">${esc(item.title)}</div>` +
+            `<div class="card-sub">${esc(item.subtitle || '')}</div>` +
+            `</div>` +
+            `<div class="card-footer">` +
+            `<span class="video-chip">▶ 视频演示</span>` +
+            `<span>${esc(catLabel)}</span>` +
+            `</div>` +
+            `</article>`
+          );
+        })
+        .join('');
+    }
 
-      stepList.innerHTML = meta.steps
+    function stopVideo() {
+      guideVideo.pause();
+      guideVideo.removeAttribute('src');
+      guideVideo.load();
+    }
+
+    function getOrderedDetailList(currentItem) {
+      const sameCat = GUIDE_CATALOG.filter((it) => it.category === currentItem.category);
+      const others = GUIDE_CATALOG.filter((it) => it.category !== currentItem.category);
+      return [...sameCat, ...others];
+    }
+
+    function showDirectoryView(pushHistory = false) {
+      currentDetailCode = null;
+      stopVideo();
+      if (pushHistory) {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.delete('v');
+        window.history.pushState({ view: 'dir' }, '', nextUrl.toString());
+      }
+      document.title = '铝型材安装说明书库';
+      appShell.classList.remove('detail-mode');
+      detailView.classList.add('hidden');
+      directoryView.classList.remove('hidden');
+      renderCategoryPills();
+      renderDirectoryCards();
+    }
+
+    function showDetailView(code, pushHistory = false) {
+      const item = getGuideByCode(code);
+      if (!item) {
+        showDirectoryView(false);
+        return;
+      }
+      currentDetailCode = item.code;
+      if (pushHistory) {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('v', item.code);
+        window.history.pushState({ view: 'detail', code: item.code }, '', nextUrl.toString());
+      }
+
+      document.title = `[${item.code}] ${item.title} · 安装演示`;
+      appShell.classList.add('detail-mode');
+      directoryView.classList.add('hidden');
+      detailView.classList.remove('hidden');
+
+      codeBadge.textContent = item.code;
+      codeBadge.style.background = item.accentColor;
+      guideTitle.textContent = item.title;
+      guideSubtitle.textContent = item.subtitle || '铝型材框架组装 · 安装演示';
+
+      stepList.innerHTML = (item.steps || [])
         .map(
           (text, idx) =>
             `<li class="step-item">` +
-            `<span class="step-num" style="background:${meta.color}">${idx + 1}</span>` +
-            `<span>${text}</span>` +
+            `<span class="step-num" style="background:${esc(item.accentColor)}">${idx + 1}</span>` +
+            `<span>${esc(text)}</span>` +
             `</li>`
         )
         .join('');
 
-      const relPath = `./assets/guides/${meta.file}`;
+      const relPath = `./assets/guides/${item.video}`;
       missingPath.textContent = relPath;
       missingBox.classList.remove('show');
       guideVideo.style.visibility = 'visible';
-
       guideVideo.onerror = () => {
         guideVideo.style.visibility = 'hidden';
         missingBox.classList.add('show');
@@ -290,41 +729,104 @@
         missingBox.classList.remove('show');
         guideVideo.style.visibility = 'visible';
       };
-
       guideVideo.src = relPath;
       guideVideo.load();
       guideVideo.play().catch(() => {});
 
-      for (const btn of tabsBar.querySelectorAll('.tab-btn')) {
-        const isActive = btn.dataset.code === meta.code;
-        btn.classList.toggle('active', isActive);
-        if (isActive) {
-          btn.style.borderColor = meta.color;
-          btn.style.background = meta.color;
-        } else {
-          btn.style.borderColor = '';
-          btn.style.background = '';
-        }
+      const ordered = getOrderedDetailList(item);
+      const curIdx = ordered.findIndex((x) => x.code === item.code);
+      const prevItem = curIdx > 0 ? ordered[curIdx - 1] : null;
+      const nextItem = curIdx < ordered.length - 1 ? ordered[curIdx + 1] : null;
+      btnPrevGuide.disabled = !prevItem;
+      btnPrevGuide.textContent = prevItem ? `← ${prevItem.shortTitle}` : '← 已是首项';
+      btnPrevGuide.dataset.code = prevItem ? prevItem.code : '';
+      btnNextGuide.disabled = !nextItem;
+      btnNextGuide.textContent = nextItem ? `${nextItem.shortTitle} →` : '已是末项 →';
+      btnNextGuide.dataset.code = nextItem ? nextItem.code : '';
+
+      capsuleRail.innerHTML = ordered
+        .map((it) => {
+          const active = it.code === item.code;
+          const style = active ? `style="background:${esc(it.accentColor)};border-color:${esc(it.accentColor)}"` : '';
+          return (
+            `<button type="button" class="capsule-btn${active ? ' active' : ''}" data-code="${esc(it.code)}" ${style}>` +
+            `<strong>${esc(it.code)}</strong><span>${esc(it.shortTitle)}</span>` +
+            `</button>`
+          );
+        })
+        .join('');
+
+      const activeBtn = capsuleRail.querySelector('.capsule-btn.active');
+      if (activeBtn && activeBtn.scrollIntoView) {
+        activeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
       }
     }
 
-    tabsBar.innerHTML = GUIDE_PROCESS_ORDER.map((code) => {
-      const m = GUIDE_PROCESS_META[code];
-      return (
-        `<button type="button" class="tab-btn" data-code="${m.code}">` +
-        `<span class="tab-code">${m.code}</span>` +
-        `<span class="tab-name">${m.shortName}</span>` +
-        `</button>`
-      );
-    }).join('');
+    // Event bindings
+    btnCopyLibrary.addEventListener('click', () => copyShareUrl(buildPublicGuideUrl()));
+    btnCopyDetail.addEventListener('click', () => {
+      if (currentDetailCode) copyShareUrl(buildPublicGuideUrl(currentDetailCode));
+    });
+    btnBackToDir.addEventListener('click', () => showDirectoryView(true));
 
-    tabsBar.addEventListener('click', (e) => {
-      const btn = e.target.closest('.tab-btn');
-      if (!btn) return;
-      selectCode(btn.dataset.code, true);
+    searchInput.addEventListener('input', renderDirectoryCards);
+    btnClearSearch.addEventListener('click', () => {
+      searchInput.value = '';
+      renderDirectoryCards();
+      searchInput.focus();
     });
 
-    selectCode(getCodeFromQuery(), false);
+    categoryPills.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-cat]');
+      if (!btn) return;
+      activeCategory = btn.getAttribute('data-cat') || 'all';
+      renderCategoryPills();
+      renderDirectoryCards();
+    });
+
+    catalogGrid.addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-copy-code]');
+      if (copyBtn) {
+        e.stopPropagation();
+        copyShareUrl(buildPublicGuideUrl(copyBtn.getAttribute('data-copy-code')));
+        return;
+      }
+      const card = e.target.closest('[data-open-code]');
+      if (!card) return;
+      showDetailView(card.getAttribute('data-open-code'), true);
+    });
+
+    catalogGrid.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.closest('[data-open-code]');
+      if (!card || e.target.closest('[data-copy-code]')) return;
+      e.preventDefault();
+      showDetailView(card.getAttribute('data-open-code'), true);
+    });
+
+    capsuleRail.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-code]');
+      if (!btn) return;
+      showDetailView(btn.getAttribute('data-code'), true);
+    });
+
+    btnPrevGuide.addEventListener('click', () => {
+      if (btnPrevGuide.dataset.code) showDetailView(btnPrevGuide.dataset.code, true);
+    });
+    btnNextGuide.addEventListener('click', () => {
+      if (btnNextGuide.dataset.code) showDetailView(btnNextGuide.dataset.code, true);
+    });
+
+    window.addEventListener('popstate', () => {
+      const code = getQueryCode();
+      if (code) showDetailView(code, false);
+      else showDirectoryView(false);
+    });
+
+    // Boot
+    const initCode = getQueryCode();
+    if (initCode) showDetailView(initCode, false);
+    else showDirectoryView(false);
   </script>
 </body>
 </html>

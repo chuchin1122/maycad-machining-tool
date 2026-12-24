@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.4</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.5</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
           打开 .scene
@@ -53,6 +53,7 @@
         <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
         <button id="btnPreviewMode" class="btn mode-btn">组装预演</button>
         <button id="btnManualModal" class="btn mode-btn">组装说明书</button>
+        <a id="btnGuideLibrary" class="btn btn-guide-link" href="./guide.html" target="_blank" rel="noopener" title="在新标签页打开安装说明书库（不影响当前 3D 图纸）">说明书库</a>
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
@@ -70,7 +71,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.0.0-beta.4</span>
+        <span class="badge mobile-badge">v2.0.0-beta.5</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -287,6 +288,7 @@
           <button id="mBtnAssemblyMode" class="sheet-action-btn" type="button">尺寸标识图</button>
           <button id="mBtnPreviewMode" class="sheet-action-btn" type="button">组装预演</button>
           <button id="mBtnManualModal" class="sheet-action-btn" type="button">组装说明书</button>
+          <a id="mBtnGuideLibrary" class="sheet-action-btn" href="./guide.html" target="_blank" rel="noopener">说明书库</a>
           <button id="mBtnBomModal" class="sheet-action-btn" type="button">订单与配件</button>
         </div>
       </div>

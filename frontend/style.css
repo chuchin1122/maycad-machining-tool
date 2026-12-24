@@ -83,7 +83,17 @@ select, input[type="number"], input[type="text"], .btn {
   line-height: 1.2;
 }
 
-.btn { cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.btn { cursor: pointer; display: inline-flex; align-items: center; gap: 5px; text-decoration: none; white-space: nowrap; }
+.btn-guide-link {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: #475569;
+  color: #e2e8f0;
+}
+.btn-guide-link:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.22);
+  border-color: #64748b;
+  color: #ffffff;
+}
 select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b5563; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -1145,6 +1155,10 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
     gap: 8px;
   }
   .sheet-action-btn {
+    text-decoration: none;
+    justify-content: center;
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
     padding: 8px 10px;
     border-radius: 8px;

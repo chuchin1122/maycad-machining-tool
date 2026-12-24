@@ -1,85 +1,37 @@
 /**
  * Zero-dependency pure JS QR Code SVG generator (ISO/IEC 18004, Byte mode, ECC Level M)
- * + shared process video guide metadata and URL builder.
+ * + backward-compatible re-exports of core guide metadata from ./guide_catalog.js.
  * Zero external CDNs, works 100% offline.
  */
 
-// Public production origin used for QR links when previewing on localhost / 127.0.0.1 / file:.
-// Matches Cloudflare Pages deployment root (where `frontend/` is served at `/`).
-export const PUBLIC_GUIDE_ORIGIN = 'https://maycad-machining-tool.pages.dev';
+import {
+  PUBLIC_GUIDE_ORIGIN,
+  GUIDE_CATALOG,
+  CORE_PROCESS_CODES,
+  normalizeGuideBaseUrl,
+} from './guide_catalog.js';
 
-export const GUIDE_PROCESS_ORDER = ['A', 'B', 'C1', 'C2'];
+export { PUBLIC_GUIDE_ORIGIN };
 
-export const GUIDE_PROCESS_META = {
-  A: {
-    code: 'A',
-    process: 'countersunk_long_screw',
-    file: 'long-screw.mp4',
-    shortName: '长螺丝沉头',
-    title: '长螺丝沉头孔',
-    color: '#d97706',
-    bg: '#fffbeb',
-    border: '#b45309',
-    textColor: '#92400e',
-    steps: [
-      '确认母材外侧已加工沉头通孔，被接件端面中心孔已攻丝。',
-      '将长螺丝从母材外侧通孔穿入，贯穿腔体对准被接件端面螺孔。',
-      '用内六角扳手顺时针拧紧锁固，确保接头贴合无间隙。',
-    ],
-  },
-  B: {
-    code: 'B',
-    process: 'through_short_screw_fastener',
-    file: 'short-screw.mp4',
-    shortName: '短螺丝弹扣',
-    title: '短螺丝通孔弹扣',
-    color: '#059669',
-    bg: '#ecfdf5',
-    border: '#047857',
-    textColor: '#065f46',
-    steps: [
-      '将弹性扣件从接缝内侧 T 型槽口卡入定位（无需从端头滑入）。',
-      '将短螺丝从母材背面工艺通孔穿入，穿过腔体对准内侧弹性扣件。',
-      '用内六角扳手拉紧锁死，确认两根型材贴合无间隙。',
-    ],
-  },
-  C1: {
-    code: 'C1',
-    process: 'double_whistle_hole',
-    file: 'whistle-single.mp4',
-    shortName: '口哨·单面',
-    title: '口哨连接件·单面',
-    color: '#4f46e5',
-    bg: '#eef2ff',
-    border: '#4338ca',
-    textColor: '#3730a3',
-    steps: [
-      '滑块螺母由母材端头滑入 T 型槽并移至接缝处，被接型材落位。',
-      '将锁紧螺丝虚拧在口哨本体上，连同本体落入槽口并横向单侧滑入口哨孔。',
-      '沿开孔型材轴向槽口伸入内六角扳手，向下拧紧锁紧螺丝。',
-    ],
-  },
-  C2: {
-    code: 'C2',
-    process: 'double_whistle_hole',
-    file: 'whistle-double.mp4',
-    shortName: '口哨·双面',
-    title: '口哨连接件·双面',
-    color: '#e11d48',
-    bg: '#fff1f2',
-    border: '#be123c',
-    textColor: '#9f1239',
-    steps: [
-      '将 2 颗滑块螺母由母材端头滑入 T 型槽，分别移至接缝两侧；被接型材落位。',
-      '将 2 个口哨本体分别从两侧落入槽口，对向横向滑入两侧口哨孔内。',
-      '从上方沿两侧轴向槽口分别放入锁紧螺丝，依次向下拧紧锁固。',
-    ],
-  },
-};
+export const GUIDE_PROCESS_ORDER = [...CORE_PROCESS_CODES];
 
-function normalizeGuideBaseUrl(rawUrl) {
-  return String(rawUrl || '').replace(/([^:]\/)\/+/g, '$1').replace(/\/+$/, '');
-}
+export const GUIDE_PROCESS_META = Object.fromEntries(
+  GUIDE_CATALOG.filter((it) => it.isCoreProcess).map((it) => [
+    it.code,
+    {
+      code: it.code,
+      process: it.process,
+      file: it.video,
+      shortName: it.shortTitle,
+      title: it.title,
+      color: it.accentColor,
+      bg: it.bgColor,
+      border: it.borderColor,
+      textColor: it.textColor,
+      steps: it.steps,
+    },
+  ])
+);
 
 export function resolveGuideBaseInfo() {
   const pubOrigin = PUBLIC_GUIDE_ORIGIN.replace(/\/+$/, '');
