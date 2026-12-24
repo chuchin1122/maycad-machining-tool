@@ -824,6 +824,46 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   flex-shrink: 0;
 }
 
+.axis-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.axis-switch-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.axis-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #1b2028;
+  flex-shrink: 0;
+}
+.axis-seg-btn {
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: #cbd5e1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.axis-seg-btn:last-child { border-right: none; }
+.axis-seg-btn:hover { background: rgba(255, 255, 255, 0.06); color: #f8fafc; }
+.axis-seg-btn.active {
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
 .step-toolbar {
   display: flex;
   align-items: center;

@@ -372,41 +372,69 @@ function evaluateAxisDecomposition(profiles, joints, spanAxis) {
   };
 }
 
-function computeSoftDecomposition(profiles, joints = []) {
+function computeSoftDecomposition(profiles, joints = [], spanAxisMode = 'auto') {
+  const mode = spanAxisMode === 'X' || spanAxisMode === 'Z' ? spanAxisMode : 'auto';
   if (!profiles.length) {
-    return { spanAxis: 'X', subassemblies: [], profileGroupMap: new Map(), groupRankMap: new Map(), axisMetrics: null };
+    return {
+      spanAxis: mode === 'Z' ? 'Z' : 'X',
+      spanAxisMode: mode,
+      subassemblies: [],
+      profileGroupMap: new Map(),
+      groupRankMap: new Map(),
+      axisMetrics: null,
+      axisWarnings: [],
+    };
   }
 
   const candX = evaluateAxisDecomposition(profiles, joints, 'X');
   const candZ = evaluateAxisDecomposition(profiles, joints, 'Z');
+  const axisWarnings = [];
 
-  // Choose axis with highest physical connectivity; tie-break in favor of X (Left-Mid-Right)
   let chosen = candX;
-  if (candZ.valid && !candX.valid) {
+  if (mode === 'X') {
+    chosen = candX;
+    if (candX.metrics.fragmentCount > 0 || candX.metrics.disconnectedPlanes > 0) {
+      axisWarnings.push(
+        `已按「左中右」强制拆解：该方向有 ${candX.metrics.fragmentCount} 根未连通碎片，已自动归入「内部层板与补强」步骤（避免悬空散件）`
+      );
+    }
+  } else if (mode === 'Z') {
     chosen = candZ;
-  } else if (candZ.valid && candX.valid) {
-    const mx = candX.metrics;
-    const mz = candZ.metrics;
-    if (mz.fragmentCount !== mx.fragmentCount) {
-      chosen = mz.fragmentCount < mx.fragmentCount ? candZ : candX;
-    } else if (mz.disconnectedPlanes !== mx.disconnectedPlanes) {
-      chosen = mz.disconnectedPlanes < mx.disconnectedPlanes ? candZ : candX;
-    } else if (Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.08) {
-      chosen = mz.intraJointCoverage > mx.intraJointCoverage ? candZ : candX;
-    } else if (mz.totalSubProfiles > mx.totalSubProfiles && Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.02) {
+    if (candZ.metrics.fragmentCount > 0 || candZ.metrics.disconnectedPlanes > 0) {
+      axisWarnings.push(
+        `已按「前中后」强制拆解：该方向有 ${candZ.metrics.fragmentCount} 根未连通碎片，已自动归入「内部层板与补强」步骤（避免悬空散件）`
+      );
+    }
+  } else {
+    // Auto: choose axis with highest physical connectivity; tie-break in favor of X (Left-Mid-Right)
+    if (candZ.valid && !candX.valid) {
       chosen = candZ;
-    } else {
-      // Tie-breaker: prefer Left-Mid-Right (X axis)
-      chosen = candX;
+    } else if (candZ.valid && candX.valid) {
+      const mx = candX.metrics;
+      const mz = candZ.metrics;
+      if (mz.fragmentCount !== mx.fragmentCount) {
+        chosen = mz.fragmentCount < mx.fragmentCount ? candZ : candX;
+      } else if (mz.disconnectedPlanes !== mx.disconnectedPlanes) {
+        chosen = mz.disconnectedPlanes < mx.disconnectedPlanes ? candZ : candX;
+      } else if (Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.08) {
+        chosen = mz.intraJointCoverage > mx.intraJointCoverage ? candZ : candX;
+      } else if (mz.totalSubProfiles > mx.totalSubProfiles && Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.02) {
+        chosen = candZ;
+      } else {
+        // Tie-breaker: prefer Left-Mid-Right (X axis)
+        chosen = candX;
+      }
     }
   }
 
   return {
     spanAxis: chosen.spanAxis,
+    spanAxisMode: mode,
     subassemblies: chosen.subassemblies,
     profileGroupMap: chosen.profileGroupMap,
     groupRankMap: chosen.groupRankMap,
     axisMetrics: { X: candX.metrics, Z: candZ.metrics },
+    axisWarnings,
   };
 }
 
@@ -553,15 +581,17 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   const overrides = assemblyOverrides && typeof assemblyOverrides === 'object' ? assemblyOverrides : {};
   const stepTitleOverrides = overrides.step_titles && typeof overrides.step_titles === 'object' ? overrides.step_titles : {};
   const profileStepOverrides = overrides.profile_step_map && typeof overrides.profile_step_map === 'object' ? overrides.profile_step_map : {};
+  const requestedMode = overrides.span_axis_mode === 'X' || overrides.span_axis_mode === 'Z' ? overrides.span_axis_mode : 'auto';
 
-  // 1. Soft decomposition (dual-axis connectivity scoring + Left-Mid-Right tie-breaker)
-  const { spanAxis, subassemblies, profileGroupMap, groupRankMap } = computeSoftDecomposition(profiles, joints);
+  // 1. Soft decomposition (dual-axis connectivity scoring or forced X/Z mode)
+  const { spanAxis, spanAxisMode, subassemblies, profileGroupMap, groupRankMap, axisWarnings } =
+    computeSoftDecomposition(profiles, joints, requestedMode);
 
   // 2. Build Hard-Constraint DAG
   const dagNodes = [];
   const dagEdges = [];
   const edgeSeen = new Set();
-  const warnings = [];
+  const warnings = [...(axisWarnings || [])];
 
   const addEdge = (from, to, rule, reason) => {
     if (from === to) return;
@@ -953,6 +983,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
 
   return {
     schema_version: '1.0',
+    span_axis_mode: spanAxisMode,
     primary_span_axis: spanAxis,
     subassemblies,
     steps: finalSteps,

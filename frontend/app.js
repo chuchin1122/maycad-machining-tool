@@ -196,7 +196,7 @@ let orderMeta = defaultOrderMeta();
 let derivedOverrides = {}; // { key: { name?, spec?, spare_qty? } }
 let spareOverrides = {};
 let customItems = []; // [{ id, name, spec, unit, per_set_qty, multiply_by_sets, spare_qty }]
-let assemblyOverrides = { profile_step_map: {}, step_titles: {} };
+let assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
 let assemblyPlan = null;
 let previewMode = false;
 let previewStepIdx = 0;
@@ -385,7 +385,7 @@ function restoreSnapshot(snapStr) {
   derivedOverrides = s.derivedOverrides || {};
   spareOverrides = s.spareOverrides || {};
   customItems = s.customItems || [];
-  assemblyOverrides = s.assemblyOverrides || { profile_step_map: {}, step_titles: {} };
+  assemblyOverrides = s.assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
   updateUndoButtons();
   refreshCompiled();
 }
@@ -2653,7 +2653,7 @@ function applyLoadedModel(payload, filename = '') {
   orderMeta = { ...defaultOrderMeta(), profile_finish: inferDefaultFinish(payload.model) };
   derivedOverrides = {};
   spareOverrides = {};
-  assemblyOverrides = { profile_step_map: {}, step_titles: {} };
+  assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
   assemblyPlan = null;
   if (previewMode) exitPreviewMode();
   customItems = buildSeriesDefaultExtras(inferPrimarySeries(payload.model), orderMeta.profile_finish);
@@ -2728,8 +2728,14 @@ async function importProjectFromFile(file) {
     annotations = project.annotations || {};
     manualHoles = project.manual_holes || [];
     assemblyOverrides = project.assembly_overrides && typeof project.assembly_overrides === 'object'
-      ? project.assembly_overrides
-      : { profile_step_map: {}, step_titles: {} };
+      ? {
+          span_axis_mode: project.assembly_overrides.span_axis_mode === 'X' || project.assembly_overrides.span_axis_mode === 'Z'
+            ? project.assembly_overrides.span_axis_mode
+            : 'auto',
+          profile_step_map: project.assembly_overrides.profile_step_map || {},
+          step_titles: project.assembly_overrides.step_titles || {},
+        }
+      : { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
     derivedOverrides = project.bom_extras?.derived_overrides || {};
     spareOverrides = project.bom_extras?.spare_overrides || {};
     const importedList = project.bom_extras?.custom_items?.length
@@ -3834,19 +3840,52 @@ function renderPreviewInspector() {
     })
     .join('');
 
+  const curAxisMode = assemblyPlan.span_axis_mode || 'auto';
+  const autoAxisLabel = assemblyPlan.primary_span_axis === 'Z' ? '前中后' : '左中右';
+  const axisLabelText = curAxisMode === 'auto' ? `自动 · ${autoAxisLabel}` : (curAxisMode === 'Z' ? '前中后' : '左中右');
+
   inspectorBodyEl.innerHTML = `
+    <div class="axis-switch-row">
+      <span class="axis-switch-label">拆解方向</span>
+      <div class="axis-seg" role="group" aria-label="拆解方向">
+        <button type="button" class="axis-seg-btn${curAxisMode === 'auto' ? ' active' : ''}" data-axis-mode="auto">自动</button>
+        <button type="button" class="axis-seg-btn${curAxisMode === 'X' ? ' active' : ''}" data-axis-mode="X">左中右</button>
+        <button type="button" class="axis-seg-btn${curAxisMode === 'Z' ? ' active' : ''}" data-axis-mode="Z">前中后</button>
+      </div>
+    </div>
     <div class="step-toolbar">
-      <span class="muted">主跨方向: ${assemblyPlan.primary_span_axis} 轴 · DAG 边 ${assemblyPlan.dag.edges.length}</span>
+      <span class="muted">${axisLabelText} · DAG 边 ${assemblyPlan.dag.edges.length}</span>
       <button id="btnResetAssemblyOrder" type="button" class="btn" style="padding:3px 9px;font-size:11px">恢复自动排布</button>
     </div>
     ${warningsHtml}
     ${cardsHtml}
   `;
 
+  inspectorBodyEl.querySelectorAll('[data-axis-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.axisMode === 'X' || btn.dataset.axisMode === 'Z' ? btn.dataset.axisMode : 'auto';
+      if ((assemblyOverrides?.span_axis_mode || 'auto') === nextMode) return;
+      pushHistory();
+      // Atomic switch: clear stale profile_step_map & step_titles from previous axis
+      assemblyOverrides = {
+        span_axis_mode: nextMode,
+        profile_step_map: {},
+        step_titles: {},
+      };
+      previewStepIdx = 0;
+      recomputeAssemblyPlan(false);
+      updateProfileMaterials();
+      rebuildJointAndAnnotationVisuals();
+      renderPreviewInspector();
+      showToast(nextMode === 'auto' ? '已切换为自动择优拆解' : `已切换为「${nextMode === 'Z' ? '前中后' : '左中右'}」拆解`);
+    });
+  });
+
   document.getElementById('btnResetAssemblyOrder')?.addEventListener('click', () => {
     pushHistory();
-    assemblyOverrides = { profile_step_map: {}, step_titles: {} };
-    recomputeAssemblyPlan(true);
+    assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
+    previewStepIdx = 0;
+    recomputeAssemblyPlan(false);
     updateProfileMaterials();
     rebuildJointAndAnnotationVisuals();
     renderPreviewInspector();
