@@ -21,7 +21,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.1.0</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.2.0-beta.1</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .mctool 工程文件或 MayCAD .scene 图纸（也可直接拖入视口）">
           打开文件
@@ -81,7 +81,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.1.0</span>
+        <span class="badge mobile-badge">v2.2.0-beta.1</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -128,7 +128,8 @@
         <div id="previewBar" class="preview-bar hidden">
           <div class="preview-bar-row">
             <button id="btnStepPrev" class="btn" type="button">上一步</button>
-            <button id="btnStepPlay" class="btn btn-primary" type="button">播放</button>
+            <button id="btnStepPlay" class="btn btn-primary" type="button">▶ 播放动画</button>
+            <button id="btnStepReplay" class="btn" type="button" title="重播本步飞入动画">↺</button>
             <button id="btnStepNext" class="btn" type="button">下一步</button>
             <span id="previewStepLabel" class="preview-step-label">第 1 / 1 步</span>
             <button id="btnExitPreviewMode" class="btn" type="button">退出预演</button>
@@ -139,6 +140,18 @@
               <input id="chkUpcomingWireframe" class="bom-check" type="checkbox" />
               <span>显示未装线框</span>
             </label>
+          </div>
+          <div class="preview-bar-row preview-anim-row">
+            <div class="preview-seg" role="group" aria-label="播放倍速">
+              <button class="seg-btn" type="button" data-anim-speed="0.5">0.5x</button>
+              <button class="seg-btn active" type="button" data-anim-speed="1">1x</button>
+              <button class="seg-btn" type="button" data-anim-speed="2">2x</button>
+            </div>
+            <div class="preview-seg" role="group" aria-label="机位模式">
+              <button class="seg-btn active" type="button" data-anim-cam="auto">自动跟随</button>
+              <button class="seg-btn" type="button" data-anim-cam="fixed">固定机位</button>
+            </div>
+            <button id="btnExportAnimVideo" class="btn preview-export-btn" type="button" title="录制完整分步飞入动画并导出 MP4/WebM 视频">导出视频</button>
           </div>
         </div>
         <div id="dropOverlay" class="drop-overlay hidden">松开以打开 .mctool 工程文件或 .scene 图纸</div>

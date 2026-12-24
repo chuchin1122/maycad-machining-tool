@@ -8,6 +8,13 @@ import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
 import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec, buildUnifiedPartIndex } from './core/compiler.js';
 import { buildAssemblyPlan } from './core/assembly_engine.js';
+import {
+  computeStepFlyInOffsets,
+  interpolateFlyIn,
+  interpolateFlyOpacity,
+  buildAnimationTimeline,
+  easeOutCubic,
+} from './core/assembly_animator.js';
 import { computeDimensionBounds, formatDimensionValue } from './core/dimension_bounds.js';
 import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
 import {
@@ -107,7 +114,9 @@ const btnCloseManual = document.getElementById('btnCloseManual');
 const previewBarEl = document.getElementById('previewBar');
 const btnStepPrev = document.getElementById('btnStepPrev');
 const btnStepPlay = document.getElementById('btnStepPlay');
+const btnStepReplay = document.getElementById('btnStepReplay');
 const btnStepNext = document.getElementById('btnStepNext');
+const btnExportAnimVideo = document.getElementById('btnExportAnimVideo');
 const previewStepLabelEl = document.getElementById('previewStepLabel');
 const previewStepSliderEl = document.getElementById('previewStepSlider');
 const chkUpcomingWireframeEl = document.getElementById('chkUpcomingWireframe');
@@ -260,6 +269,25 @@ let previewMode = false;
 let previewStepIdx = 0;
 let previewShowUpcomingWireframe = false;
 let previewPlayTimer = null;
+let previewAnimSpeed = 1; // 0.5 | 1 | 2
+let previewCameraMode = 'auto'; // 'auto' | 'fixed'
+let previewAnimMode = 'idle'; // 'idle' | 'single' | 'playing' | 'recording'
+let previewAnimTimeline = null;
+let previewAnimStartMs = 0;
+let previewAnimStepOffsets = new Map();
+let previewAnimStepIdx = -1;
+let previewAnimPhase = 'hold';
+let previewAnimFlyProgress = 1;
+let previewCamAnim = null;
+let previewActiveRecorder = null;
+let previewRecordCancelRequested = false;
+let previewRecordSaved = null;
+let previewRecordChunks = [];
+let previewRecordCanvas = null;
+let previewRecordCtx = null;
+let previewRecordFormat = null;
+let previewRecordStream = null;
+let previewLastCamLabel = '';
 let sheetUnit = 'cm';
 let lastSheetPages = [];
 let lastFrameSnapshotUrl = '';
@@ -1272,6 +1300,7 @@ function buildSceneFromPayload(payload, resetCamera = true) {
     mesh.matrixAutoUpdate = false;
     mesh.matrix.copy(basis);
     mesh.matrix.setPosition(cx, cy, cz);
+    mesh.userData.basePos = new THREE.Vector3(cx, cy, cz);
 
     profilesGroup.add(mesh);
     profileMeshes.push(mesh);
@@ -4274,12 +4303,23 @@ assemblyBarEl.querySelectorAll('[data-asm-size]').forEach((btn) => {
   });
 });
 
-function animate() {
+function animate(nowMs = performance.now()) {
   requestAnimationFrame(animate);
+  if (previewMode && previewAnimMode !== 'idle') {
+    stepPreviewAnimationLoop(nowMs);
+  }
   controls.update();
   renderer.render(scene, camera);
+  if (previewMode && previewAnimMode === 'recording') {
+    captureVideoFrame();
+  }
   if (assemblyMode) renderAssemblyOverlay();
 }
+controls.addEventListener('start', () => {
+  if (previewMode && previewAnimMode !== 'recording') {
+    previewCamAnim = null;
+  }
+});
 animate();
 
 async function init() {
@@ -4406,12 +4446,521 @@ if (mQuickBom) mQuickBom.addEventListener('click', () => { closeSheet(mobileExpo
 // ============================================================================
 let previewSavedState = null;
 
-function stopPreviewPlayback() {
+function applyMeshFlyOffset(mesh, dx, dy, dz) {
+  const base = mesh.userData?.basePos;
+  if (!base) return;
+  mesh.matrix.setPosition(base.x + dx, base.y + dy, base.z + dz);
+  mesh.matrixWorldNeedsUpdate = true;
+}
+
+function resetAllProfileTransforms() {
+  for (const m of profileMeshes) {
+    if (m.userData?.basePos) {
+      m.matrix.setPosition(m.userData.basePos.x, m.userData.basePos.y, m.userData.basePos.z);
+      m.matrixWorldNeedsUpdate = true;
+    }
+  }
+}
+
+function computeStepTargetCamera(step) {
+  if (!step) return null;
+  const locked = assemblyOverrides?.step_cameras?.[step.id];
+  if (locked?.position && locked?.target) {
+    return {
+      position: new THREE.Vector3(locked.position[0], locked.position[1], locked.position[2]),
+      target: new THREE.Vector3(locked.target[0], locked.target[1], locked.target[2]),
+    };
+  }
+  const visIds = new Set((step.visible_profile_ids || step.new_profile_ids || step.profile_ids || []).map(String));
+  const box = new THREE.Box3();
+  let count = 0;
+  for (const m of profileMeshes) {
+    if (!visIds.has(String(m.userData.id))) continue;
+    const p = m.userData.data;
+    if (!p) continue;
+    const base = m.userData.basePos || new THREE.Vector3(
+      (p.start_xyz[0] + p.end_xyz[0]) * 0.5,
+      (p.start_xyz[1] + p.end_xyz[1]) * 0.5,
+      (p.start_xyz[2] + p.end_xyz[2]) * 0.5
+    );
+    const s = new THREE.Vector3(...p.start_xyz);
+    const e = new THREE.Vector3(...p.end_xyz);
+    box.expandByPoint(s);
+    box.expandByPoint(e);
+    box.expandByPoint(base);
+    count += 1;
+  }
+  if (!count) return null;
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z, 260);
+  const fovRad = THREE.MathUtils.degToRad(camera.fov);
+  const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.52;
+  const dir = new THREE.Vector3(0.85, 0.56, 1.12).normalize();
+  return {
+    position: center.clone().addScaledVector(dir, dist),
+    target: center,
+  };
+}
+
+function startStepCameraTransition(step, nowMs, durationMs = 450) {
+  if (previewCameraMode !== 'auto') {
+    previewCamAnim = null;
+    return;
+  }
+  const dest = computeStepTargetCamera(step);
+  if (!dest) return;
+  previewCamAnim = {
+    fromPos: camera.position.clone(),
+    fromTarget: controls.target.clone(),
+    toPos: dest.position,
+    toTarget: dest.target,
+    startMs: nowMs,
+    durationMs: Math.max(180, durationMs),
+  };
+}
+
+function applyFlyVisuals(stepOffsets, flyProgress, phase) {
+  const arrivingOp = interpolateFlyOpacity(flyProgress, 0.25);
+  const landed = phase !== 'fly' || flyProgress >= 1;
+  for (const m of profileMeshes) {
+    const pid = String(m.userData.id);
+    if (!stepOffsets.has(pid)) continue;
+    const off = stepOffsets.get(pid);
+    if (landed) {
+      applyMeshFlyOffset(m, 0, 0, 0);
+      m.material.transparent = false;
+      m.material.opacity = 1.0;
+      m.material.depthWrite = true;
+    } else {
+      const [dx, dy, dz] = interpolateFlyIn(off, flyProgress);
+      applyMeshFlyOffset(m, dx, dy, dz);
+      m.material.transparent = true;
+      m.material.opacity = arrivingOp;
+      m.material.depthWrite = false;
+    }
+  }
+  annotationsGroup.visible = landed;
+}
+
+function updateCameraTransition(nowMs) {
+  if (!previewCamAnim) return;
+  const rawT = (nowMs - previewCamAnim.startMs) / previewCamAnim.durationMs;
+  if (rawT >= 1) {
+    camera.position.copy(previewCamAnim.toPos);
+    controls.target.copy(previewCamAnim.toTarget);
+    previewCamAnim = null;
+    return;
+  }
+  const e = easeOutCubic(Math.max(0, rawT));
+  camera.position.lerpVectors(previewCamAnim.fromPos, previewCamAnim.toPos, e);
+  controls.target.lerpVectors(previewCamAnim.fromTarget, previewCamAnim.toTarget, e);
+}
+
+function enterStepForAnim(stepIdx, nowMs, { instantCamera = false } = {}) {
+  const step = assemblyPlan?.steps?.[stepIdx];
+  if (!step) return;
+  previewStepIdx = stepIdx;
+  previewAnimStepIdx = stepIdx;
+  previewAnimStepOffsets = computeStepFlyInOffsets(step, currentPayload.model, {
+    subassemblies: assemblyPlan.subassemblies,
+    allSteps: assemblyPlan.steps,
+  });
+  resetAllProfileTransforms();
+  syncPreviewBar();
+  updateProfileMaterials();
+  rebuildJointAndAnnotationVisuals();
+  if (previewAnimMode !== 'recording') {
+    renderPreviewInspector();
+  }
+  if (previewCameraMode === 'auto') {
+    if (instantCamera) {
+      const dest = computeStepTargetCamera(step);
+      if (dest) {
+        camera.position.copy(dest.position);
+        controls.target.copy(dest.target);
+        controls.update();
+      }
+      previewCamAnim = null;
+    } else {
+      startStepCameraTransition(step, nowMs, Math.min(500, Math.max(260, 450 / Math.max(1, previewAnimSpeed * 0.85))));
+    }
+  }
+}
+
+function stepPreviewAnimationLoop(nowMs) {
+  updateCameraTransition(nowMs);
+  if (!previewAnimTimeline || !assemblyPlan?.steps?.length) {
+    stopPreviewPlayback();
+    return;
+  }
+  if (previewAnimMode === 'recording' && previewRecordCancelRequested) {
+    finishVideoRecording(true);
+    return;
+  }
+
+  const elapsed = Math.max(0, nowMs - previewAnimStartMs);
+  const sample = previewAnimTimeline.sample(elapsed);
+
+  if (previewAnimMode === 'single') {
+    const step = assemblyPlan.steps[previewAnimStepIdx];
+    const seg = previewAnimTimeline.segments[0];
+    const flyP = seg && seg.flyMs > 0 ? Math.min(1, elapsed / seg.flyMs) : 1;
+    const phase = flyP >= 1 ? 'hold' : 'fly';
+    applyFlyVisuals(previewAnimStepOffsets, flyP, phase);
+    if (elapsed >= (seg?.flyMs || 1100)) {
+      applyFlyVisuals(previewAnimStepOffsets, 1, 'hold');
+      previewAnimMode = 'idle';
+      previewAnimPhase = 'hold';
+      previewAnimFlyProgress = 1;
+      resetAllProfileTransforms();
+      updateProfileMaterials();
+      annotationsGroup.visible = true;
+      if (btnStepPlay) btnStepPlay.textContent = '▶ 播放动画';
+    }
+    if (!step) stopPreviewPlayback();
+    return;
+  }
+
+  // Multi-step playback or recording
+  if (sample.stepIndex !== previewAnimStepIdx) {
+    enterStepForAnim(sample.stepIndex, nowMs);
+  }
+  previewAnimPhase = sample.phase;
+  previewAnimFlyProgress = sample.flyProgress;
+  applyFlyVisuals(previewAnimStepOffsets, sample.flyProgress, sample.phase);
+
+  if (previewAnimMode === 'recording' && btnExportAnimVideo) {
+    const label = `取消录制 ${sample.stepIndex + 1}/${assemblyPlan.steps.length}...`;
+    if (label !== previewLastCamLabel) {
+      btnExportAnimVideo.textContent = label;
+      previewLastCamLabel = label;
+    }
+  }
+
+  if (sample.phase === 'done') {
+    applyFlyVisuals(previewAnimStepOffsets, 1, 'hold');
+    if (previewAnimMode === 'recording') {
+      captureVideoFrame();
+      finishVideoRecording(false);
+    } else {
+      stopPreviewPlayback(true);
+    }
+  }
+}
+
+function startMultiStepAnimation() {
+  if (!assemblyPlan?.steps?.length || previewAnimMode === 'recording') return;
+  const total = assemblyPlan.steps.length;
+  const startIdx = previewStepIdx >= total - 1 ? 0 : previewStepIdx;
+  previewAnimTimeline = buildAnimationTimeline(assemblyPlan.steps, { speed: previewAnimSpeed });
+  const segStart = previewAnimTimeline.segments[startIdx]?.startMs || 0;
+  const now = performance.now();
+  previewAnimStartMs = now - segStart;
+  previewAnimMode = 'playing';
+  previewAnimStepIdx = -1;
+  if (btnStepPlay) btnStepPlay.textContent = '⏸ 暂停';
+  enterStepForAnim(startIdx, now);
+  applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
+}
+
+function replayCurrentStepAnimation() {
+  if (!assemblyPlan?.steps?.length || previewAnimMode === 'recording') return;
+  const step = assemblyPlan.steps[previewStepIdx];
+  if (!step) return;
+  previewAnimTimeline = buildAnimationTimeline([step], { speed: previewAnimSpeed });
+  const now = performance.now();
+  previewAnimStartMs = now;
+  previewAnimMode = 'single';
+  previewAnimStepIdx = -1;
+  if (btnStepPlay) btnStepPlay.textContent = '⏸ 暂停';
+  enterStepForAnim(previewStepIdx, now);
+  applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
+}
+
+function pickSupportedVideoFormat() {
+  if (typeof MediaRecorder === 'undefined') return null;
+  const candidates = [
+    { mimeType: 'video/mp4;codecs=avc1', ext: 'mp4' },
+    { mimeType: 'video/mp4', ext: 'mp4' },
+    { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
+    { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
+    { mimeType: 'video/webm', ext: 'webm' },
+  ];
+  for (const c of candidates) {
+    try {
+      if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c.mimeType)) {
+        return c;
+      }
+    } catch {
+      // ignore unsupported probe error
+    }
+  }
+  return null;
+}
+
+function drawVideoHudOverlay(ctx, w, h) {
+  const steps = assemblyPlan?.steps || [];
+  const total = steps.length;
+  const idx = Math.max(0, Math.min(total - 1, previewStepIdx));
+  const step = steps[idx];
+  if (!step) return;
+
+  const isMerge = (step.step_kind || step.kind) === 'merge';
+  const badgeText = isMerge ? '总装合拢' : '独立半成品';
+  const badgeColor = isMerge ? '#059669' : '#2563eb';
+  const titleText = `步骤 ${idx + 1}/${total} · ${step.title}`;
+
+  ctx.save();
+  // Top-left clean HUD pill (strictly NO customer name, date, or hardware counts)
+  ctx.font = "700 16px 'Microsoft YaHei', 'SimHei', sans-serif";
+  const badgeW = ctx.measureText(badgeText).width + 20;
+  ctx.font = "700 19px 'Microsoft YaHei', 'SimHei', sans-serif";
+  const titleW = ctx.measureText(titleText).width;
+  const pillW = Math.min(w - 48, 14 + badgeW + 12 + titleW + 22);
+  const pillH = 44;
+  roundRectPath(ctx, 22, 20, pillW, pillH, 10);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.80)';
+  ctx.fill();
+
+  roundRectPath(ctx, 32, 28, badgeW, 28, 6);
+  ctx.fillStyle = badgeColor;
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = "700 15px 'Microsoft YaHei', 'SimHei', sans-serif";
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badgeText, 32 + badgeW * 0.5, 42.5);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = "700 18px 'Microsoft YaHei', 'SimHei', sans-serif";
+  ctx.textAlign = 'left';
+  ctx.fillText(titleText, 32 + badgeW + 12, 42.5, Math.max(80, pillW - badgeW - 36));
+
+  // Bottom progress bar + step counter
+  const progress = previewAnimTimeline?.totalMs > 0
+    ? Math.max(0, Math.min(1, (performance.now() - previewAnimStartMs) / previewAnimTimeline.totalMs))
+    : (total > 0 ? (idx + 1) / total : 1);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+  ctx.fillRect(0, h - 8, w, 8);
+  ctx.fillStyle = '#2563eb';
+  ctx.fillRect(0, h - 8, w * progress, 8);
+
+  const counterText = `${idx + 1} / ${total}`;
+  ctx.font = "700 15px 'Microsoft YaHei', 'SimHei', sans-serif";
+  const cw = ctx.measureText(counterText).width + 24;
+  roundRectPath(ctx, w - cw - 20, h - 48, cw, 30, 8);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(counterText, w - cw * 0.5 - 20, h - 32.5);
+  ctx.restore();
+}
+
+function captureVideoFrame() {
+  if (!previewRecordCtx || !previewRecordCanvas) return;
+  const w = previewRecordCanvas.width;
+  const h = previewRecordCanvas.height;
+  previewRecordCtx.fillStyle = '#edf1f6';
+  previewRecordCtx.fillRect(0, 0, w, h);
+  previewRecordCtx.drawImage(renderer.domElement, 0, 0, w, h);
+  drawVideoHudOverlay(previewRecordCtx, w, h);
+}
+
+function cleanupVideoRecordingState() {
+  if (previewRecordStream) {
+    previewRecordStream.getTracks().forEach((tr) => tr.stop());
+    previewRecordStream = null;
+  }
+  if (previewRecordSaved) {
+    renderer.setPixelRatio(previewRecordSaved.pixelRatio);
+    renderer.setSize(previewRecordSaved.size.x, previewRecordSaved.size.y, false);
+    camera.aspect = previewRecordSaved.aspect;
+    camera.position.copy(previewRecordSaved.camPos);
+    controls.target.copy(previewRecordSaved.target);
+    camera.updateProjectionMatrix();
+    controls.update();
+    groundAxesGroup.visible = previewRecordSaved.groundVis;
+    scene.background = previewRecordSaved.bg;
+    previewRecordSaved = null;
+  }
+  previewActiveRecorder = null;
+  previewRecordCanvas = null;
+  previewRecordCtx = null;
+  previewRecordChunks = [];
+  previewRecordFormat = null;
+  previewRecordCancelRequested = false;
+  previewLastCamLabel = '';
+  if (btnExportAnimVideo) {
+    btnExportAnimVideo.textContent = '导出视频';
+    btnExportAnimVideo.classList.remove('recording');
+    btnExportAnimVideo.disabled = false;
+  }
+  if (btnStepPlay) btnStepPlay.disabled = false;
+  if (btnStepReplay) btnStepReplay.disabled = false;
+  if (btnStepPrev) btnStepPrev.disabled = previewStepIdx <= 0;
+  if (btnStepNext) btnStepNext.disabled = !assemblyPlan || previewStepIdx >= assemblyPlan.steps.length - 1;
+}
+
+function finishVideoRecording(cancelled = false) {
+  const rec = previewActiveRecorder;
+  previewAnimMode = 'idle';
+  previewAnimTimeline = null;
+  previewCamAnim = null;
+  resetAllProfileTransforms();
+  if (previewMode) {
+    updateProfileMaterials();
+    annotationsGroup.visible = true;
+  }
+  if (btnStepPlay) btnStepPlay.textContent = '▶ 播放动画';
+
+  if (cancelled) {
+    previewRecordCancelRequested = true;
+    if (rec && rec.state !== 'inactive') {
+      try { rec.stop(); } catch { /* ignore */ }
+    } else {
+      cleanupVideoRecordingState();
+    }
+    showToast('已取消视频录制');
+    return;
+  }
+  if (rec && rec.state !== 'inactive') {
+    try { rec.stop(); } catch { cleanupVideoRecordingState(); }
+  } else {
+    cleanupVideoRecordingState();
+  }
+}
+
+function startVideoRecording() {
+  if (!assemblyPlan?.steps?.length) return;
+  if (previewAnimMode === 'recording') {
+    finishVideoRecording(true);
+    return;
+  }
+  const fmt = pickSupportedVideoFormat();
+  if (!fmt) {
+    showToast('当前浏览器不支持原生 MediaRecorder 视频录制，建议使用最新版 Chrome 或 Edge', 4200);
+    return;
+  }
+  stopPreviewPlayback(true);
+
+  const recW = 1280;
+  const recH = 720;
+  const prevSize = new THREE.Vector2();
+  renderer.getSize(prevSize);
+  previewRecordSaved = {
+    size: prevSize,
+    pixelRatio: renderer.getPixelRatio(),
+    aspect: camera.aspect,
+    camPos: camera.position.clone(),
+    target: controls.target.clone(),
+    groundVis: groundAxesGroup.visible,
+    bg: scene.background,
+  };
+  previewRecordFormat = fmt;
+  previewRecordChunks = [];
+  previewRecordCancelRequested = false;
+
+  previewRecordCanvas = document.createElement('canvas');
+  previewRecordCanvas.width = recW;
+  previewRecordCanvas.height = recH;
+  previewRecordCtx = previewRecordCanvas.getContext('2d');
+
+  if (typeof previewRecordCanvas.captureStream !== 'function') {
+    cleanupVideoRecordingState();
+    showToast('当前浏览器不支持 Canvas 录屏输出，建议使用最新版 Chrome 或 Edge', 4200);
+    return;
+  }
+
+  renderer.setPixelRatio(1);
+  renderer.setSize(recW, recH, false);
+  camera.aspect = recW / recH;
+  camera.updateProjectionMatrix();
+  groundAxesGroup.visible = false;
+  scene.background = new THREE.Color(0xedf1f6);
+
+  previewRecordStream = previewRecordCanvas.captureStream(30);
+  let recorder;
+  try {
+    recorder = new MediaRecorder(previewRecordStream, {
+      mimeType: fmt.mimeType,
+      videoBitsPerSecond: 4_500_000,
+    });
+  } catch (err) {
+    cleanupVideoRecordingState();
+    showToast(`视频编码初始化失败: ${err.message}`, 4000);
+    return;
+  }
+
+  const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.(scene|mctool)$/i, '');
+  const outFilename = `${baseName}_组装动画.${fmt.ext}`;
+
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) previewRecordChunks.push(ev.data);
+  };
+  recorder.onstop = () => {
+    const wasCancelled = previewRecordCancelRequested;
+    const chunks = previewRecordChunks.slice();
+    const mime = previewRecordFormat?.mimeType || 'video/webm';
+    cleanupVideoRecordingState();
+    if (!wasCancelled && chunks.length > 0) {
+      const blob = new Blob(chunks, { type: mime });
+      downloadBlob(blob, outFilename);
+      showToast(`已导出组装视频：${outFilename}`);
+    }
+  };
+  recorder.onerror = () => {
+    previewRecordCancelRequested = true;
+    cleanupVideoRecordingState();
+    showToast('录制过程中发生错误，已自动恢复', 3800);
+  };
+
+  previewActiveRecorder = recorder;
+  previewAnimTimeline = buildAnimationTimeline(assemblyPlan.steps, { speed: previewAnimSpeed });
+  previewAnimMode = 'recording';
+  previewAnimStepIdx = -1;
+  previewLastCamLabel = `取消录制 1/${assemblyPlan.steps.length}...`;
+  if (btnExportAnimVideo) {
+    btnExportAnimVideo.textContent = previewLastCamLabel;
+    btnExportAnimVideo.classList.add('recording');
+  }
+  if (btnStepPlay) btnStepPlay.disabled = true;
+  if (btnStepReplay) btnStepReplay.disabled = true;
+  if (btnStepPrev) btnStepPrev.disabled = true;
+  if (btnStepNext) btnStepNext.disabled = true;
+
+  enterStepForAnim(0, performance.now(), { instantCamera: true });
+  applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
+  renderer.render(scene, camera);
+  captureVideoFrame();
+  previewAnimStartMs = performance.now();
+  recorder.start(100);
+}
+
+function stopPreviewPlayback(resetTransforms = true) {
   if (previewPlayTimer) {
     clearInterval(previewPlayTimer);
     previewPlayTimer = null;
   }
-  if (btnStepPlay) btnStepPlay.textContent = '播放';
+  if (previewAnimMode === 'recording') {
+    finishVideoRecording(true);
+    return;
+  }
+  previewAnimMode = 'idle';
+  previewAnimTimeline = null;
+  previewAnimPhase = 'hold';
+  previewAnimFlyProgress = 1;
+  previewCamAnim = null;
+  if (resetTransforms) {
+    resetAllProfileTransforms();
+    if (previewMode) {
+      updateProfileMaterials();
+      annotationsGroup.visible = true;
+    }
+  }
+  if (btnStepPlay) btnStepPlay.textContent = '▶ 播放动画';
 }
 
 function recomputeAssemblyPlan(keepIndex = false) {
@@ -4452,11 +5001,18 @@ function syncPreviewBar() {
 
 function gotoPreviewStep(idx) {
   if (!assemblyPlan || !assemblyPlan.steps.length) return;
+  resetAllProfileTransforms();
   previewStepIdx = Math.max(0, Math.min(assemblyPlan.steps.length - 1, idx));
+  previewAnimStepIdx = previewStepIdx;
   syncPreviewBar();
   updateProfileMaterials();
   rebuildJointAndAnnotationVisuals();
+  annotationsGroup.visible = true;
   renderPreviewInspector();
+  if (previewCameraMode === 'auto' && previewAnimMode === 'idle') {
+    const step = assemblyPlan.steps[previewStepIdx];
+    if (step) startStepCameraTransition(step, performance.now(), 420);
+  }
 }
 
 function enterPreviewMode() {
@@ -5079,24 +5635,40 @@ if (chkUpcomingWireframeEl) {
 }
 if (btnStepPlay) {
   btnStepPlay.addEventListener('click', () => {
-    if (previewPlayTimer) {
-      stopPreviewPlayback();
+    if (previewAnimMode === 'playing' || previewAnimMode === 'single') {
+      stopPreviewPlayback(true);
       return;
     }
-    if (!assemblyPlan || assemblyPlan.steps.length <= 1) return;
-    if (previewStepIdx >= assemblyPlan.steps.length - 1) gotoPreviewStep(0);
-    btnStepPlay.textContent = '暂停';
-    previewPlayTimer = setInterval(() => {
-      if (!previewMode || !assemblyPlan) {
-        stopPreviewPlayback();
-        return;
-      }
-      if (previewStepIdx < assemblyPlan.steps.length - 1) {
-        gotoPreviewStep(previewStepIdx + 1);
-      } else {
-        stopPreviewPlayback();
-      }
-    }, 1200);
+    if (!assemblyPlan || assemblyPlan.steps.length === 0) return;
+    startMultiStepAnimation();
+  });
+}
+if (btnStepReplay) {
+  btnStepReplay.addEventListener('click', () => {
+    replayCurrentStepAnimation();
+  });
+}
+if (btnExportAnimVideo) {
+  btnExportAnimVideo.addEventListener('click', () => {
+    startVideoRecording();
+  });
+}
+if (previewBarEl) {
+  previewBarEl.querySelectorAll('[data-anim-speed]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (previewAnimMode === 'recording') return;
+      previewAnimSpeed = Number(btn.dataset.animSpeed) || 1;
+      previewBarEl.querySelectorAll('[data-anim-speed]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (previewAnimMode === 'playing') startMultiStepAnimation();
+    });
+  });
+  previewBarEl.querySelectorAll('[data-anim-cam]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (previewAnimMode === 'recording') return;
+      previewCameraMode = btn.dataset.animCam === 'fixed' ? 'fixed' : 'auto';
+      previewBarEl.querySelectorAll('[data-anim-cam]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (previewCameraMode === 'fixed') previewCamAnim = null;
+    });
   });
 }
 
