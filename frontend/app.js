@@ -2763,7 +2763,8 @@ function populateRecentFilesContainer(containerEl, onClose, selectedValue = curr
       const val = `sample:${s.filename}`;
       const row = document.createElement('div');
       row.className = `dd-item${selectedValue === val ? ' active' : ''}`;
-      row.innerHTML = `<span class="dd-item-name">${s.filename}</span><span class="dd-item-size">${(s.size_bytes / 1024).toFixed(1)} KB</span>`;
+      const displayName = s.label || s.filename;
+      row.innerHTML = `<span class="dd-item-name" title="${s.filename}">${displayName}</span><span class="dd-item-size">${(s.size_bytes / 1024).toFixed(1)} KB</span>`;
       row.addEventListener('click', () => {
         if (onClose) onClose();
         renderFileDropdown(val);
@@ -3177,7 +3178,9 @@ if (updateSceneInputEl) {
 }
 
 async function loadSample(filename) {
-  showStatusOk(`正在加载 ${filename}...`);
+  const sampleMeta = cachedSamplesList.find((s) => s.filename === filename);
+  const displayLabel = sampleMeta?.label || filename;
+  showStatusOk(`正在加载 ${displayLabel}...`);
   try {
     const res = await fetch(`./samples/${encodeURIComponent(filename)}`);
     if (!res.ok) {
@@ -3187,9 +3190,31 @@ async function loadSample(filename) {
       return;
     }
     const buf = await res.arrayBuffer();
-    const { content: xmlText, has_bom: hasBom } = decodeSceneBytes(buf);
-    const data = buildPayloadFromSceneText(xmlText, filename);
-    rawSceneText = xmlText;
+    const { content: rawText, has_bom: hasBom } = decodeSceneBytes(buf);
+    if (/\.mctool$/i.test(filename) || isMctoolText(rawText)) {
+      const bundle = parseMctoolText(rawText);
+      const sceneName = bundle.scene.file_name || bundle.project.source_file || deriveSceneFilename(filename);
+      const sceneContent = bundle.scene.content;
+      const sceneHasBom = Boolean(bundle.scene.has_bom);
+      const data = buildPayloadFromSceneText(sceneContent, sceneName);
+      rawSceneText = sceneContent;
+      rawSceneHasBom = sceneHasBom;
+      rawSceneFileName = sceneName;
+      const ok = applyLoadedModel(data, sceneName);
+      if (!ok) return;
+      applyProjectState(bundle.project);
+      undoStack = [];
+      redoStack = [];
+      updateUndoButtons();
+      refreshCompiled();
+      const annCount = Object.keys(annotations || {}).length;
+      showStatusOk(`已加载样本 ${displayLabel}（${annCount} 处标注）`);
+      if (recentDropdownLabelEl) recentDropdownLabelEl.textContent = displayLabel;
+      if (mobileFileTitleEl) mobileFileTitleEl.textContent = displayLabel;
+      return;
+    }
+    const data = buildPayloadFromSceneText(rawText, filename);
+    rawSceneText = rawText;
     rawSceneHasBom = hasBom;
     rawSceneFileName = filename;
     applyLoadedModel(data, filename);
@@ -4381,20 +4406,21 @@ async function init() {
   customItems = normalizeExtraToCustom(bomExtrasConfig.extra_items || []);
   renderBrushButtons();
 
-  // Built-in anonymized samples (never customer .scene files)
+  // Built-in anonymized & pre-annotated samples (never customer .scene/.mctool files)
   cachedSamplesList = [
-    { filename: 'sample-2020.scene', size_bytes: 9729 },
-    { filename: 'sample-3030.scene', size_bytes: 12603 },
-    { filename: 'sample-4040.scene', size_bytes: 11181 },
-    { filename: 'sample-3030-3060-mix.scene', size_bytes: 11180 },
-    { filename: 'sample-4040-4080-mix.scene', size_bytes: 12628 },
+    { filename: 'demo_4040_3x3_rack.mctool', label: '4040 三层展示架（已全标注）', size_bytes: 77890 },
+    { filename: 'sample-2020.mctool', label: '2020 小型置物框（已全标注）', size_bytes: 12601 },
+    { filename: 'sample-3030.mctool', label: '3030 标准双层架（已全标注）', size_bytes: 16087 },
+    { filename: 'sample-4040.mctool', label: '4040 重型实验台（已全标注）', size_bytes: 14359 },
+    { filename: 'sample-3030-3060-mix.mctool', label: '3030+3060 混搭架（已全标注）', size_bytes: 15126 },
+    { filename: 'sample-4040-4080-mix.mctool', label: '4040+4080 混搭架（已全标注）', size_bytes: 16883 },
   ];
   const recent = loadRecentFiles();
-  renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:sample-3030-3060-mix.scene');
+  renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:demo_4040_3x3_rack.mctool');
   if (recent.length > 0 && recent[0].payload) {
     restoreRecentEntry(recent[0]);
   } else {
-    await loadSample('sample-3030-3060-mix.scene');
+    await loadSample('demo_4040_3x3_rack.mctool');
   }
 }
 

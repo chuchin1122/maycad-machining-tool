@@ -3,7 +3,7 @@
  * Ensures users get fresh releases immediately when online, while working offline.
  */
 
-const CACHE_NAME = 'maycad-machining-v2.2.0';
+const CACHE_NAME = 'maycad-machining-v2.2.1';
 
 const PRECACHE_ASSETS = [
   './',
@@ -31,6 +31,12 @@ const PRECACHE_ASSETS = [
   './vendor/three.core.js',
   './vendor/OrbitControls.js',
   './vendor/xlsx.full.min.js',
+  './samples/demo_4040_3x3_rack.mctool',
+  './samples/sample-2020.mctool',
+  './samples/sample-3030.mctool',
+  './samples/sample-4040.mctool',
+  './samples/sample-3030-3060-mix.mctool',
+  './samples/sample-4040-4080-mix.mctool',
   './samples/sample-2020.scene',
   './samples/sample-3030.scene',
   './samples/sample-4040.scene',
