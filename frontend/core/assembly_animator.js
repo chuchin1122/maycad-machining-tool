@@ -575,6 +575,7 @@ export function sampleTimelineAt(timeline, elapsedMs) {
           stepIndex: seg.stepIndex,
           phase: 'fly',
           flyProgress: seg.flyMs > 0 ? clamp(localMs / seg.flyMs, 0, 1) : 1,
+          holdElapsedMs: 0,
           overallProgress: totalMs > 0 ? clamp(t / totalMs, 0, 1) : 1,
           elapsedMs: t,
           totalMs,
@@ -584,6 +585,7 @@ export function sampleTimelineAt(timeline, elapsedMs) {
         stepIndex: seg.stepIndex,
         phase: 'hold',
         flyProgress: 1,
+        holdElapsedMs: Math.max(0, localMs - seg.flyMs),
         overallProgress: totalMs > 0 ? clamp(t / totalMs, 0, 1) : 1,
         elapsedMs: t,
         totalMs,
@@ -594,6 +596,7 @@ export function sampleTimelineAt(timeline, elapsedMs) {
     stepIndex: segments.length - 1,
     phase: 'done',
     flyProgress: 1,
+    holdElapsedMs: timeline.holdMs || 0,
     overallProgress: 1,
     elapsedMs: totalMs,
     totalMs,
@@ -601,15 +604,175 @@ export function sampleTimelineAt(timeline, elapsedMs) {
 }
 
 /**
+ * Compute smooth fade-in opacity (0 -> 1 over fadeDurationMs) for connector callout badges.
+ * Always returns 0 during fly-in so badges never float mid-air.
+ */
+export function computeCalloutFadeAlpha(phase, holdElapsedMs = 0, fadeDurationMs = 180) {
+  if (phase === 'fly') return 0;
+  if (phase === 'done') return 1;
+  const dur = Math.max(1, Number(fadeDurationMs) || 180);
+  return easeOutCubic(clamp((Number(holdElapsedMs) || 0) / dur, 0, 1));
+}
+
+function rectsOverlap(a, b, gapX = 0, gapY = 0) {
+  return (
+    Math.abs(a.x - b.x) < (a.w + b.w) * 0.5 + gapX &&
+    Math.abs(a.y - b.y) < (a.h + b.h) * 0.5 + gapY
+  );
+}
+
+/**
+ * Deterministic 2D anti-overlap layout for connector callout badges.
+ * Spreads coincident anchors radially, pushes badges away from each other and
+ * from HUD obstacle rects, and keeps every badge strictly inside the safe area.
+ *
+ * @param {Array<{id:string, ax:number, ay:number, w:number, h:number}>} items
+ * @param {Object} bounds - { width, height, padLeft, padRight, padTop, padBottom, blockedRects? }
+ * @param {Object} [options] - { gapX=6, gapY=6, baseRadius=26, maxIter=44 }
+ * @returns {Array<Object>} cloned items with resolved { x, y }
+ */
+export function layoutCalloutBadges2D(items, bounds, options = {}) {
+  if (!Array.isArray(items) || !items.length) return [];
+  const width = Math.max(64, Number(bounds?.width) || 1280);
+  const height = Math.max(64, Number(bounds?.height) || 720);
+  const padL = Number.isFinite(bounds?.padLeft) ? bounds.padLeft : 14;
+  const padR = Number.isFinite(bounds?.padRight) ? bounds.padRight : 14;
+  const padT = Number.isFinite(bounds?.padTop) ? bounds.padTop : 14;
+  const padB = Number.isFinite(bounds?.padBottom) ? bounds.padBottom : 14;
+  const blocked = Array.isArray(bounds?.blockedRects)
+    ? bounds.blockedRects.map((r) => ({ x: r.x + r.w * 0.5, y: r.y + r.h * 0.5, w: r.w, h: r.h }))
+    : [];
+
+  const gapX = Number.isFinite(options.gapX) ? options.gapX : 6;
+  const gapY = Number.isFinite(options.gapY) ? options.gapY : 6;
+  const baseRadius = Number.isFinite(options.baseRadius) ? options.baseRadius : 26;
+  const maxIter = Number.isFinite(options.maxIter) ? options.maxIter : 44;
+
+  // Group coincident anchors (within 2px) so they fan out cleanly around the exact same point
+  const sumX = items.reduce((s, it) => s + Number(it.ax || 0), 0);
+  const sumY = items.reduce((s, it) => s + Number(it.ay || 0), 0);
+  const cx = sumX / items.length;
+  const cy = sumY / items.length;
+
+  const nodes = items.map((it, idx) => {
+    const ax = Number(it.ax) || 0;
+    const ay = Number(it.ay) || 0;
+    const w = Math.max(18, Number(it.w) || 28);
+    const h = Math.max(16, Number(it.h) || 22);
+    // Outward unit vector from cluster centroid, with deterministic angle fallback
+    const vx = ax - cx;
+    const vy = ay - cy;
+    const vl = Math.hypot(vx, vy);
+    const angle = vl > 4
+      ? Math.atan2(vy, vx)
+      : ((idx / Math.max(1, items.length)) * Math.PI * 2 - Math.PI * 0.75);
+    return {
+      ...it,
+      ax,
+      ay,
+      w,
+      h,
+      x: ax + Math.cos(angle) * baseRadius,
+      y: ay + Math.sin(angle) * baseRadius,
+    };
+  });
+
+  const clampNode = (n) => {
+    const minX = Math.min(width * 0.5, padL + n.w * 0.5);
+    const maxX = Math.max(width * 0.5, width - padR - n.w * 0.5);
+    const minY = Math.min(height * 0.5, padT + n.h * 0.5);
+    const maxY = Math.max(height * 0.5, height - padB - n.h * 0.5);
+    n.x = clamp(n.x, minX, maxX);
+    n.y = clamp(n.y, minY, maxY);
+  };
+
+  for (const n of nodes) clampNode(n);
+
+  // Iterative pairwise AABB repulsion + obstacle avoidance + soft anchor pull
+  for (let iter = 0; iter < maxIter; iter++) {
+    let moved = false;
+
+    // Gentle attraction keeps leaders compact when space allows
+    for (const n of nodes) {
+      const dx = n.ax - n.x;
+      const dy = n.ay - n.y;
+      const d = Math.hypot(dx, dy);
+      if (d > baseRadius + 10) {
+        n.x += (dx / d) * 0.8;
+        n.y += (dy / d) * 0.8;
+      }
+    }
+
+    // Pairwise badge-badge separation
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i];
+        const b = nodes[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        const minX = (a.w + b.w) * 0.5 + gapX;
+        const minY = (a.h + b.h) * 0.5 + gapY;
+        if (Math.abs(dx) < minX && Math.abs(dy) < minY) {
+          if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+            const ang = ((i + j + 1) * 1.6180339) % (Math.PI * 2);
+            dx = Math.cos(ang) * 0.5;
+            dy = Math.sin(ang) * 0.5;
+          }
+          const ox = minX - Math.abs(dx);
+          const oy = minY - Math.abs(dy);
+          if (ox <= oy) {
+            const sx = dx >= 0 ? 1 : -1;
+            a.x -= sx * (ox * 0.52);
+            b.x += sx * (ox * 0.52);
+          } else {
+            const sy = dy >= 0 ? 1 : -1;
+            a.y -= sy * (oy * 0.52);
+            b.y += sy * (oy * 0.52);
+          }
+          moved = true;
+        }
+      }
+    }
+
+    // Push badges away from HUD blocked rects
+    for (const n of nodes) {
+      for (const blk of blocked) {
+        if (rectsOverlap(n, blk, 6, 6)) {
+          const dx = n.x - blk.x;
+          const dy = n.y - blk.y;
+          const minX = (n.w + blk.w) * 0.5 + 8;
+          const minY = (n.h + blk.h) * 0.5 + 8;
+          const ox = minX - Math.abs(dx);
+          const oy = minY - Math.abs(dy);
+          if (oy <= ox) {
+            const sy = dy >= 0 ? 1 : -1;
+            n.y += sy * oy;
+          } else {
+            const sx = dx >= 0 ? 1 : -1;
+            n.x += sx * ox;
+          }
+          moved = true;
+        }
+      }
+      clampNode(n);
+    }
+
+    if (!moved && iter > 6) break;
+  }
+
+  return nodes;
+}
+
+/**
  * Build a deterministic multi-step animation timeline scaled by speed (0.5x | 1x | 2x).
- * Default 1x timing: 1100ms fly-in + 900ms hold = 2000ms per step.
+ * Default 1x timing: 1050ms fly-in + 1250ms hold = 2300ms per step.
  */
 export function buildAnimationTimeline(steps, options = {}) {
   const list = Array.isArray(steps) ? steps : [];
   const rawSpeed = Number(options.speed);
   const speed = Number.isFinite(rawSpeed) && rawSpeed > 0 ? rawSpeed : 1;
-  const baseFlyMs = Number.isFinite(options.flyDurationMs) ? options.flyDurationMs : 1100;
-  const baseHoldMs = Number.isFinite(options.holdDurationMs) ? options.holdDurationMs : 900;
+  const baseFlyMs = Number.isFinite(options.flyDurationMs) ? options.flyDurationMs : 1050;
+  const baseHoldMs = Number.isFinite(options.holdDurationMs) ? options.holdDurationMs : 1250;
 
   const flyMs = baseFlyMs / speed;
   const holdMs = baseHoldMs / speed;

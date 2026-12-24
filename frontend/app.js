@@ -14,6 +14,8 @@ import {
   interpolateFlyOpacity,
   buildAnimationTimeline,
   easeOutCubic,
+  layoutCalloutBadges2D,
+  computeCalloutFadeAlpha,
 } from './core/assembly_animator.js';
 import { computeDimensionBounds, formatDimensionValue } from './core/dimension_bounds.js';
 import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
@@ -278,6 +280,8 @@ let previewAnimStepOffsets = new Map();
 let previewAnimStepIdx = -1;
 let previewAnimPhase = 'hold';
 let previewAnimFlyProgress = 1;
+let previewCalloutAlpha = 1;
+let previewCalloutFadeStartMs = 0;
 let previewCamAnim = null;
 let previewActiveRecorder = null;
 let previewRecordCancelRequested = false;
@@ -4312,6 +4316,8 @@ function animate(nowMs = performance.now()) {
   renderer.render(scene, camera);
   if (previewMode && previewAnimMode === 'recording') {
     captureVideoFrame();
+  } else if (previewMode) {
+    renderPreviewCalloutOverlay(nowMs);
   }
   if (assemblyMode) renderAssemblyOverlay();
 }
@@ -4624,11 +4630,14 @@ function stepPreviewAnimationLoop(nowMs) {
     const flyP = seg && seg.flyMs > 0 ? Math.min(1, elapsed / seg.flyMs) : 1;
     const phase = flyP >= 1 ? 'hold' : 'fly';
     applyFlyVisuals(previewAnimStepOffsets, flyP, phase);
-    if (elapsed >= (seg?.flyMs || 1100)) {
+    previewCalloutAlpha = phase === 'fly' ? 0 : computeCalloutFadeAlpha('hold', elapsed - (seg?.flyMs || 1050), 180);
+    if (elapsed >= (seg?.flyMs || 1050)) {
       applyFlyVisuals(previewAnimStepOffsets, 1, 'hold');
       previewAnimMode = 'idle';
       previewAnimPhase = 'hold';
       previewAnimFlyProgress = 1;
+      previewCalloutFadeStartMs = nowMs;
+      previewCalloutAlpha = 0;
       resetAllProfileTransforms();
       updateProfileMaterials();
       annotationsGroup.visible = true;
@@ -4644,6 +4653,7 @@ function stepPreviewAnimationLoop(nowMs) {
   }
   previewAnimPhase = sample.phase;
   previewAnimFlyProgress = sample.flyProgress;
+  previewCalloutAlpha = computeCalloutFadeAlpha(sample.phase, sample.holdElapsedMs, 180);
   applyFlyVisuals(previewAnimStepOffsets, sample.flyProgress, sample.phase);
 
   if (previewAnimMode === 'recording' && btnExportAnimVideo) {
@@ -4656,6 +4666,7 @@ function stepPreviewAnimationLoop(nowMs) {
 
   if (sample.phase === 'done') {
     applyFlyVisuals(previewAnimStepOffsets, 1, 'hold');
+    previewCalloutAlpha = 1;
     if (previewAnimMode === 'recording') {
       captureVideoFrame();
       finishVideoRecording(false);
@@ -4675,6 +4686,7 @@ function startMultiStepAnimation() {
   previewAnimStartMs = now - segStart;
   previewAnimMode = 'playing';
   previewAnimStepIdx = -1;
+  previewCalloutAlpha = 0;
   if (btnStepPlay) btnStepPlay.textContent = '⏸ 暂停';
   enterStepForAnim(startIdx, now);
   applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
@@ -4689,6 +4701,7 @@ function replayCurrentStepAnimation() {
   previewAnimStartMs = now;
   previewAnimMode = 'single';
   previewAnimStepIdx = -1;
+  previewCalloutAlpha = 0;
   if (btnStepPlay) btnStepPlay.textContent = '⏸ 暂停';
   enterStepForAnim(previewStepIdx, now);
   applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
@@ -4715,12 +4728,222 @@ function pickSupportedVideoFormat() {
   return null;
 }
 
+function collectStepCalloutsAndCodes(step, viewW, viewH) {
+  const anchors = [];
+  const codeSet = new Set();
+  const jointIds = Array.isArray(step?.joint_ids) ? step.joint_ids : [];
+  if (!jointIds.length || !currentPayload?.joints?.length) {
+    return { anchors, usedCodes: [] };
+  }
+  const jointsById = new Map(currentPayload.joints.map((j) => [String(j.joint_id), j]));
+  for (const jid of jointIds) {
+    const jObj = jointsById.get(String(jid));
+    if (!jObj || !Array.isArray(jObj.contact_point_xyz)) continue;
+    const code = getJointGuideCode(jObj);
+    if (!code) continue;
+    codeSet.add(code);
+    const sp = projectWorldPoint(jObj.contact_point_xyz, viewW, viewH);
+    if (!sp) continue;
+    if (sp.x < -10 || sp.x > viewW + 10 || sp.y < -10 || sp.y > viewH + 10) continue;
+    anchors.push({
+      id: String(jid),
+      code,
+      ax: sp.x,
+      ay: sp.y,
+    });
+  }
+  const usedCodes = GUIDE_PROCESS_ORDER.filter((c) => codeSet.has(c));
+  return { anchors, usedCodes };
+}
+
+/**
+ * Draw compact per-step process legend pill (code + process name ONLY — strictly NO quantities/customer/date).
+ * Returns its bounding rect { x, y, w, h } for callout obstacle avoidance.
+ */
+function drawStepProcessLegendPill(ctx, x, y, usedCodes, { fontSize = 13, alignBottom = false, scale = 1 } = {}) {
+  if (!usedCodes?.length) return null;
+  const padX = 10 * scale;
+  const itemGap = 12 * scale;
+  const badgeH = 20 * scale;
+  const pillH = 32 * scale;
+
+  ctx.save();
+  const chipLayouts = usedCodes.map((code) => {
+    const meta = GUIDE_PROCESS_META[code] || GUIDE_PROCESS_META.A;
+    ctx.font = `700 ${Math.round(fontSize * 0.88 * scale)}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+    const bw = Math.max(20 * scale, ctx.measureText(code).width + 10 * scale);
+    ctx.font = `700 ${Math.round(fontSize * scale)}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+    const nw = ctx.measureText(meta.shortName).width;
+    return { code, meta, bw, nw, totalW: bw + 5 * scale + nw };
+  });
+
+  const innerW = chipLayouts.reduce((s, c) => s + c.totalW, 0) + itemGap * Math.max(0, chipLayouts.length - 1);
+  const pillW = padX * 2 + innerW;
+  const topY = alignBottom ? y - pillH : y;
+
+  roundRectPath(ctx, x, topY, pillW, pillH, 9 * scale);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, 1.2 * scale);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+  ctx.stroke();
+
+  let curX = x + padX;
+  const cy = topY + pillH * 0.5;
+  for (const item of chipLayouts) {
+    roundRectPath(ctx, curX, cy - badgeH * 0.5, item.bw, badgeH, 5 * scale);
+    ctx.fillStyle = item.meta.bg;
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 1.3 * scale);
+    ctx.strokeStyle = item.meta.color;
+    ctx.stroke();
+
+    ctx.fillStyle = item.meta.textColor;
+    ctx.font = `800 ${Math.round(fontSize * 0.88 * scale)}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(item.code, curX + item.bw * 0.5, cy + 0.5);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `700 ${Math.round(fontSize * scale)}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.fillText(item.meta.shortName, curX + item.bw + 5 * scale, cy + 0.5);
+
+    curX += item.totalW + itemGap;
+  }
+  ctx.restore();
+  return { x, y: topY, w: pillW, h: pillH };
+}
+
+function drawPreviewCalloutsOnCtx(ctx, viewW, viewH, alpha, options = {}) {
+  const step = assemblyPlan?.steps?.[previewStepIdx];
+  if (!step) return;
+  const { anchors, usedCodes } = collectStepCalloutsAndCodes(step, viewW, viewH);
+  const blockedRects = Array.isArray(options.blockedRects) ? [...options.blockedRects] : [];
+  const dpr = options.dpr || 1;
+  const isVideo = Boolean(options.isVideo);
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  // Legend stays visible cleanly in step hold/preview state (strictly zero counts/customer/date)
+  if (usedCodes.length > 0 && alpha > 0.02) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, alpha);
+    const legendRect = isVideo
+      ? drawStepProcessLegendPill(ctx, 20, viewH - 18, usedCodes, { fontSize: 13.5, alignBottom: true, scale: 1 })
+      : drawStepProcessLegendPill(ctx, 12, 12, usedCodes, { fontSize: 11.5, alignBottom: false, scale: 1 });
+    ctx.restore();
+    if (legendRect) blockedRects.push(legendRect);
+  }
+
+  if (!anchors.length || alpha <= 0.02) {
+    ctx.restore();
+    return;
+  }
+
+  const fontSize = isVideo ? 13 : 11.5;
+  const badgeH = isVideo ? 23 : 20;
+  const badgePadX = isVideo ? 7 : 6;
+  const badgeItems = anchors.map((a) => {
+    ctx.font = `800 ${fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+    const tw = ctx.measureText(a.code).width;
+    return {
+      ...a,
+      w: Math.max(badgeH, tw + badgePadX * 2),
+      h: badgeH,
+    };
+  });
+
+  const laid = layoutCalloutBadges2D(badgeItems, {
+    width: viewW,
+    height: viewH,
+    padLeft: isVideo ? 18 : 10,
+    padRight: isVideo ? 18 : 10,
+    padTop: isVideo ? 18 : 10,
+    padBottom: isVideo ? 22 : (previewBarEl ? 135 : 24),
+    blockedRects,
+  }, {
+    gapX: isVideo ? 7 : 6,
+    gapY: isVideo ? 7 : 6,
+    baseRadius: isVideo ? 28 : 23,
+    maxIter: 44,
+  });
+
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+
+  // 1) Leader lines
+  for (const lb of laid) {
+    const meta = GUIDE_PROCESS_META[lb.code] || GUIDE_PROCESS_META.A;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = isVideo ? 3.2 : 2.6;
+    ctx.beginPath();
+    ctx.moveTo(lb.ax, lb.ay);
+    ctx.lineTo(lb.x, lb.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = isVideo ? 1.6 : 1.35;
+    ctx.beginPath();
+    ctx.moveTo(lb.ax, lb.ay);
+    ctx.lineTo(lb.x, lb.y);
+    ctx.stroke();
+  }
+
+  // 2) Exact joint contact dots with white halo
+  for (const lb of laid) {
+    const meta = GUIDE_PROCESS_META[lb.code] || GUIDE_PROCESS_META.A;
+    ctx.fillStyle = meta.color;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = isVideo ? 2.0 : 1.6;
+    ctx.beginPath();
+    ctx.arc(lb.ax, lb.ay, isVideo ? 4.4 : 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // 3) Rounded white-filled, color-bordered callout badges (A / B / C1 / C2)
+  for (const lb of laid) {
+    const meta = GUIDE_PROCESS_META[lb.code] || GUIDE_PROCESS_META.A;
+    roundRectPath(ctx, lb.x - lb.w * 0.5, lb.y - lb.h * 0.5, lb.w, lb.h, isVideo ? 6 : 5);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.fill();
+    ctx.lineWidth = isVideo ? 2.0 : 1.7;
+    ctx.strokeStyle = meta.color;
+    ctx.stroke();
+
+    ctx.fillStyle = meta.textColor;
+    ctx.font = `800 ${fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lb.code, lb.x, lb.y + 0.5);
+  }
+
+  ctx.restore();
+}
+
+function renderPreviewCalloutOverlay(nowMs = performance.now()) {
+  if (!previewMode || !assemblyLabelCanvas) return;
+  const ctx = assemblyLabelCanvas.getContext('2d');
+  const w = viewportEl.clientWidth;
+  const h = viewportEl.clientHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  ctx.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+
+  let alpha = previewCalloutAlpha;
+  if (previewAnimMode === 'idle' && previewCalloutFadeStartMs > 0) {
+    alpha = computeCalloutFadeAlpha('hold', nowMs - previewCalloutFadeStartMs, 180);
+    previewCalloutAlpha = alpha;
+  }
+  drawPreviewCalloutsOnCtx(ctx, w, h, alpha, { dpr, isVideo: false, blockedRects: [] });
+}
+
 function drawVideoHudOverlay(ctx, w, h) {
   const steps = assemblyPlan?.steps || [];
   const total = steps.length;
   const idx = Math.max(0, Math.min(total - 1, previewStepIdx));
   const step = steps[idx];
-  if (!step) return;
+  if (!step) return [];
 
   const isMerge = (step.step_kind || step.kind) === 'merge';
   const badgeText = isMerge ? '总装合拢' : '独立半成品';
@@ -4765,14 +4988,20 @@ function drawVideoHudOverlay(ctx, w, h) {
   const counterText = `${idx + 1} / ${total}`;
   ctx.font = "700 15px 'Microsoft YaHei', 'SimHei', sans-serif";
   const cw = ctx.measureText(counterText).width + 24;
-  roundRectPath(ctx, w - cw - 20, h - 48, cw, 30, 8);
+  const counterRect = { x: w - cw - 20, y: h - 48, w: cw, h: 30 };
+  roundRectPath(ctx, counterRect.x, counterRect.y, counterRect.w, counterRect.h, 8);
   ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
   ctx.fill();
   ctx.fillStyle = '#f8fafc';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(counterText, w - cw * 0.5 - 20, h - 32.5);
+  ctx.fillText(counterText, counterRect.x + counterRect.w * 0.5, counterRect.y + 15.5);
   ctx.restore();
+
+  return [
+    { x: 22, y: 20, w: pillW, h: pillH },
+    counterRect,
+  ];
 }
 
 function captureVideoFrame() {
@@ -4782,7 +5011,12 @@ function captureVideoFrame() {
   previewRecordCtx.fillStyle = '#edf1f6';
   previewRecordCtx.fillRect(0, 0, w, h);
   previewRecordCtx.drawImage(renderer.domElement, 0, 0, w, h);
-  drawVideoHudOverlay(previewRecordCtx, w, h);
+  const blockedRects = drawVideoHudOverlay(previewRecordCtx, w, h);
+  drawPreviewCalloutsOnCtx(previewRecordCtx, w, h, previewCalloutAlpha, {
+    dpr: 1,
+    isVideo: true,
+    blockedRects,
+  });
 }
 
 function cleanupVideoRecordingState() {
@@ -4948,6 +5182,7 @@ function startVideoRecording() {
   if (btnStepNext) btnStepNext.disabled = true;
 
   enterStepForAnim(0, performance.now(), { instantCamera: true });
+  previewCalloutAlpha = 0;
   applyFlyVisuals(previewAnimStepOffsets, 0, 'fly');
   renderer.render(scene, camera);
   captureVideoFrame();
@@ -4968,6 +5203,8 @@ function stopPreviewPlayback(resetTransforms = true) {
   previewAnimTimeline = null;
   previewAnimPhase = 'hold';
   previewAnimFlyProgress = 1;
+  previewCalloutFadeStartMs = 0;
+  previewCalloutAlpha = 1;
   previewCamAnim = null;
   if (resetTransforms) {
     resetAllProfileTransforms();
@@ -5020,6 +5257,8 @@ function gotoPreviewStep(idx) {
   resetAllProfileTransforms();
   previewStepIdx = Math.max(0, Math.min(assemblyPlan.steps.length - 1, idx));
   previewAnimStepIdx = previewStepIdx;
+  previewCalloutFadeStartMs = performance.now();
+  previewCalloutAlpha = 0;
   syncPreviewBar();
   updateProfileMaterials();
   rebuildJointAndAnnotationVisuals();
@@ -5049,10 +5288,15 @@ function enterPreviewMode() {
   selectedJointIds.clear();
   recomputeAssemblyPlan(false);
   previewStepIdx = 0;
+  previewAnimStepIdx = 0;
+  previewCalloutFadeStartMs = performance.now();
+  previewCalloutAlpha = 0;
   syncPreviewBar();
   if (previewBarEl) previewBarEl.classList.remove('hidden');
   if (btnPreviewMode) btnPreviewMode.classList.add('active');
   if (btnMobileBrushFab) btnMobileBrushFab.classList.add('hidden');
+  if (assemblyLabelCanvas) assemblyLabelCanvas.classList.remove('hidden');
+  resize();
   updateProfileMaterials();
   rebuildJointAndAnnotationVisuals();
   renderInspector();
@@ -5062,6 +5306,13 @@ function exitPreviewMode() {
   if (!previewMode) return;
   stopPreviewPlayback();
   previewMode = false;
+  previewCalloutFadeStartMs = 0;
+  previewCalloutAlpha = 0;
+  if (assemblyLabelCanvas) {
+    assemblyLabelCanvas.classList.add('hidden');
+    const cctx = assemblyLabelCanvas.getContext('2d');
+    cctx?.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+  }
   if (previewBarEl) previewBarEl.classList.add('hidden');
   if (btnPreviewMode) btnPreviewMode.classList.remove('active');
   if (btnMobileBrushFab) btnMobileBrushFab.classList.remove('hidden');
