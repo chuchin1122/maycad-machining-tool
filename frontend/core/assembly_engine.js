@@ -53,6 +53,24 @@ function normVec(v) {
 }
 
 /**
+ * Determine whether a whistle connector mounted into `dstProfile`'s T-slot
+ * requires a preloaded (end-slide-in) nut before both ends of `dstProfile` are closed.
+ * - 30-series (3030 / 3060 / etc., base === 30): post-insert nut -> false (no end-entry lock)
+ * - 20-series (2020 / etc., base === 20), 40-series (4040 / 4080 / etc., base === 40),
+ *   or unknown profiles: preloaded nut -> true (conservative)
+ */
+export function requiresWhistlePreloadNut(dstProfile) {
+  if (!dstProfile) return true;
+  const w = Number(dstProfile.section_w ?? dstProfile.width_mm ?? 0);
+  const h = Number(dstProfile.section_h ?? dstProfile.height_mm ?? 0);
+  const rawBase = Math.min(w, h);
+  if (rawBase <= 0) return true;
+  const base = getBaseModule(w, h);
+  if (Math.abs(base - 30) <= 1.0) return false;
+  return true;
+}
+
+/**
  * Exact slab-method 3D segment vs oriented bounding box (OBB) intersection.
  * Returns true if segment [p0, p1] penetrates inside profile OBB (shrunk by tol).
  */
@@ -722,12 +740,15 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     }
   }
 
-  // Rule 3: Whistle slot end-entry rule (ONLY block when BOTH ends of dst are eventually closed)
+  // Rule 3: Whistle slot end-entry rule
+  // - Only applies when dstProfile uses preloaded nuts (20/40-series or unknown; 30-series uses post-insert nuts).
+  // - Only blocks when BOTH ends of dst are eventually closed.
   const getSoftRank = (profileId) => groupRankMap.get(profileGroupMap.get(String(profileId))) ?? 999;
   for (const j of annotatedJoints) {
     if (annotations[j.joint_id]?.process !== 'double_whistle_hole') continue;
     const dstP = profilesById.get(String(j.dst_profile_id));
-    if (!dstP) continue;
+    if (!dstP || !requiresWhistlePreloadNut(dstP)) continue;
+    const dstBase = getBaseModule(dstP.section_w, dstP.section_h);
     const exclude = new Set([String(j.src_profile_id), String(dstP.id)]);
     const startBlocker = findEndBlockerProfile(dstP, 'start', exclude, profiles);
     const endBlocker = findEndBlockerProfile(dstP, 'end', exclude, profiles);
@@ -740,7 +761,7 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
         `j:${j.joint_id}`,
         `p:${String(laterBlocker.id)}`,
         'whistle_slot_entry',
-        `槽口端头封死：母材 #${dstP.id} 两端均会被封堵，需在安装封端件 #${laterBlocker.id} 前先装入口哨件 (${j.joint_id})`
+        `预埋螺母槽口封死：母材 #${dstP.id}（${Math.round(dstBase)}系预埋）两端均会被封堵，需在安装封端件 #${laterBlocker.id} 前先装入预埋螺母 (${j.joint_id})`
       );
     }
   }
