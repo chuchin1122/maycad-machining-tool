@@ -8,6 +8,7 @@ import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
 import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec, buildUnifiedPartIndex } from './core/compiler.js';
 import { buildAssemblyPlan } from './core/assembly_engine.js';
+import { computeDimensionBounds, formatDimensionValue } from './core/dimension_bounds.js';
 import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
 import {
   MCTOOL_APP_VERSION,
@@ -112,6 +113,7 @@ const previewStepSliderEl = document.getElementById('previewStepSlider');
 const chkUpcomingWireframeEl = document.getElementById('chkUpcomingWireframe');
 const btnExitPreviewMode = document.getElementById('btnExitPreviewMode');
 const assemblyBarEl = document.getElementById('assemblyBar');
+const asmBoundsTogglesEl = document.getElementById('asmBoundsToggles');
 const assemblyLabelCanvas = document.getElementById('assemblyLabelCanvas');
 const btnPreviewAssembly = document.getElementById('btnPreviewAssembly');
 const btnDownloadAssemblyPng = document.getElementById('btnDownloadAssemblyPng');
@@ -351,7 +353,9 @@ let onlyUnannotated = false;
 let xrayEnabled = false;
 let jointsVisible = true;
 let assemblyMode = false;
-let asmLabelMode = 'length'; // 'length' | 'index'
+let asmLabelMode = 'length'; // 'length' | 'index' | 'bounds'
+let asmBoundsOuter = true;
+let asmBoundsInner = true;
 let asmUnit = 'cm'; // 'cm' | 'mm'
 let asmSize = 'md'; // 'xs' | 'sm' | 'md' | 'lg'
 let asmSavedState = null;
@@ -3252,12 +3256,7 @@ function getAssemblyGroups() {
 }
 
 function fmtAsmLength(mm, unit = asmUnit) {
-  if (unit === 'mm') {
-    const r = Math.round(Number(mm) * 10) / 10;
-    return `${r}`;
-  }
-  const cm = Math.round((Number(mm) / 10) * 100) / 100;
-  return `${cm}`;
+  return formatDimensionValue(mm, unit);
 }
 
 function roundRectPath(ctx, x, y, w, h, r) {
@@ -3345,7 +3344,326 @@ function computeProjectedLabels(viewW, viewH, cfg) {
   return labels;
 }
 
+function syncAsmBoundsUi() {
+  if (!asmBoundsTogglesEl) return;
+  asmBoundsTogglesEl.classList.toggle('hidden', asmLabelMode !== 'bounds');
+  const outerBtn = asmBoundsTogglesEl.querySelector('[data-asm-bounds="outer"]');
+  const innerBtn = asmBoundsTogglesEl.querySelector('[data-asm-bounds="inner"]');
+  if (outerBtn) outerBtn.classList.toggle('active', asmBoundsOuter);
+  if (innerBtn) innerBtn.classList.toggle('active', asmBoundsInner);
+}
+
+function projectWorldPoint(pt, viewW, viewH) {
+  const v = new THREE.Vector3(pt[0], pt[1], pt[2]).project(camera);
+  if (v.z < -1 || v.z > 1) return null;
+  return { x: (v.x * 0.5 + 0.5) * viewW, y: (-v.y * 0.5 + 0.5) * viewH, z: v.z };
+}
+
+function drawCadArrowhead(ctx, tipX, tipY, dirX, dirY, len, halfW, color) {
+  const nx = -dirY;
+  const ny = dirX;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(tipX, tipY);
+  ctx.lineTo(tipX - dirX * len + nx * halfW, tipY - dirY * len + ny * halfW);
+  ctx.lineTo(tipX - dirX * len - nx * halfW, tipY - dirY * len - ny * halfW);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawCadDimPill(ctx, x, y, w, h, text, cfg, strokeColor, textColor, fillColor) {
+  roundRectPath(ctx, x - w / 2, y - h / 2, w, h, cfg.radius);
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.0, cfg.lineWidth);
+  ctx.strokeStyle = strokeColor;
+  ctx.setLineDash([]);
+  ctx.stroke();
+  ctx.fillStyle = textColor;
+  ctx.font = `700 ${cfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x, y + 0.4);
+}
+
+function getBoundsSummaryParts(dimData, unit = asmUnit) {
+  const u = unit === 'mm' ? 'mm' : 'cm';
+  const outerText = `宽 ${formatDimensionValue(dimData.outer.width_mm, unit)}${u}  ·  深 ${formatDimensionValue(dimData.outer.depth_mm, unit)}${u}  ·  高 ${formatDimensionValue(dimData.outer.height_mm, unit)}${u}`;
+  const innerGroups = [];
+  if (dimData.inner.widths.length) {
+    innerGroups.push(`内宽：${dimData.inner.widths.map((w) => formatDimensionValue(w.value_mm, unit)).join(' / ')} ${u}`);
+  }
+  if (dimData.inner.heights.length) {
+    innerGroups.push(`内高：${dimData.inner.heights.map((h) => formatDimensionValue(h.value_mm, unit)).join(' / ')} ${u}`);
+  }
+  if (dimData.inner.depths.length) {
+    innerGroups.push(`内深：${dimData.inner.depths.map((d) => formatDimensionValue(d.value_mm, unit)).join(' / ')} ${u}`);
+  }
+  return { outerText, innerGroups, unitSuffix: u };
+}
+
+function drawCadDimensionBoundsOnCtx(ctx, viewW, viewH, scale = 1) {
+  const profiles = currentPayload?.model?.profiles || [];
+  if (!profiles.length) return;
+  const cfg = ASM_SIZE_CONFIGS[asmSize] || ASM_SIZE_CONFIGS.md;
+  const dimData = computeDimensionBounds(profiles);
+  const { min: bMin, max: bMax } = dimData.bounds;
+  const centerWorld = [
+    (bMin[0] + bMax[0]) * 0.5,
+    (bMin[1] + bMax[1]) * 0.5,
+    (bMin[2] + bMax[2]) * 0.5,
+  ];
+  const centerPx = projectWorldPoint(centerWorld, viewW, viewH) || { x: viewW * 0.5, y: viewH * 0.5 };
+
+  const arrowLen = Math.max(5.5, cfg.fontSize * 0.62);
+  const arrowHalfW = Math.max(2.3, arrowLen * 0.36);
+  const mainLw = Math.max(1.25, cfg.lineWidth * 1.1);
+  const tickLen = Math.max(5, cfg.fontSize * 0.52);
+  const outOffset = Math.max(26, cfg.boxH + 14);
+  const marginPad = 8;
+
+  ctx.save();
+  ctx.scale(scale, scale);
+
+  const clampPill = (lb) => {
+    lb.x = Math.min(viewW - lb.w * 0.5 - marginPad, Math.max(lb.w * 0.5 + marginPad, lb.x));
+    lb.y = Math.min(viewH - lb.h * 0.5 - marginPad, Math.max(lb.h * 0.5 + marginPad, lb.y));
+  };
+
+  // 1) Inner clear openings (emerald green)
+  if (asmBoundsInner && dimData.inner.lines.length > 0) {
+    const INNER_LINE = '#059669';
+    const INNER_TEXT = '#047857';
+    const INNER_FILL = 'rgba(255, 255, 255, 0.96)';
+    const innerPills = [];
+
+    for (const ln of dimData.inner.lines) {
+      const s1 = projectWorldPoint(ln.p1, viewW, viewH);
+      const s2 = projectWorldPoint(ln.p2, viewW, viewH);
+      if (!s1 || !s2) continue;
+      const dx = s2.x - s1.x;
+      const dy = s2.y - s1.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 10) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+
+      // Subtle white halo under inner line so it remains legible over profiles
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.lineWidth = mainLw + 2.2;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+
+      // Main emerald line
+      ctx.strokeStyle = INNER_LINE;
+      ctx.lineWidth = mainLw;
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+
+      // Face-to-face end ticks
+      for (const sp of [s1, s2]) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.lineWidth = mainLw + 1.8;
+        ctx.beginPath();
+        ctx.moveTo(sp.x - nx * tickLen, sp.y - ny * tickLen);
+        ctx.lineTo(sp.x + nx * tickLen, sp.y + ny * tickLen);
+        ctx.stroke();
+
+        ctx.strokeStyle = INNER_LINE;
+        ctx.lineWidth = Math.max(1.1, mainLw * 0.9);
+        ctx.beginPath();
+        ctx.moveTo(sp.x - nx * tickLen, sp.y - ny * tickLen);
+        ctx.lineTo(sp.x + nx * tickLen, sp.y + ny * tickLen);
+        ctx.stroke();
+      }
+
+      if (len >= arrowLen * 2.4) {
+        drawCadArrowhead(ctx, s1.x, s1.y, -ux, -uy, arrowLen * 0.92, arrowHalfW * 0.92, INNER_LINE);
+        drawCadArrowhead(ctx, s2.x, s2.y, ux, uy, arrowLen * 0.92, arrowHalfW * 0.92, INNER_LINE);
+      } else {
+        ctx.fillStyle = INNER_LINE;
+        ctx.beginPath();
+        ctx.arc(s1.x, s1.y, 2.2, 0, Math.PI * 2);
+        ctx.arc(s2.x, s2.y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const text = formatDimensionValue(ln.value_mm, asmUnit);
+      ctx.font = `700 ${cfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+      const tw = ctx.measureText(text).width;
+      const w = Math.max(cfg.boxH, tw + cfg.padX * 2);
+      const ax = (s1.x + s2.x) * 0.5;
+      const ay = (s1.y + s2.y) * 0.5;
+      innerPills.push({ ax, ay, x: ax, y: ay, w, h: cfg.boxH, text });
+    }
+
+    // Relax inner pill collisions cleanly
+    for (let iter = 0; iter < 16; iter++) {
+      let moved = false;
+      for (let i = 0; i < innerPills.length; i++) {
+        for (let j = i + 1; j < innerPills.length; j++) {
+          const a = innerPills[i];
+          const b = innerPills[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const minX = (a.w + b.w) * 0.5 + cfg.gapX + 2;
+          const minY = (a.h + b.h) * 0.5 + cfg.gapY + 2;
+          if (Math.abs(dx) < minX && Math.abs(dy) < minY) {
+            const ox = (minX - Math.abs(dx)) * 0.5;
+            const oy = (minY - Math.abs(dy)) * 0.5;
+            if (oy <= ox) {
+              const sy = dy >= 0 ? 1 : -1;
+              a.y -= sy * oy;
+              b.y += sy * oy;
+            } else {
+              const sx = dx >= 0 ? 1 : -1;
+              a.x -= sx * ox;
+              b.x += sx * ox;
+            }
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+
+    for (const lb of innerPills) {
+      clampPill(lb);
+      if (Math.hypot(lb.x - lb.ax, lb.y - lb.ay) > cfg.leaderThresh) {
+        ctx.strokeStyle = 'rgba(5, 150, 105, 0.72)';
+        ctx.lineWidth = Math.max(0.75, cfg.lineWidth * 0.72);
+        ctx.beginPath();
+        ctx.moveTo(lb.ax, lb.ay);
+        ctx.lineTo(lb.x, lb.y);
+        ctx.stroke();
+      }
+      drawCadDimPill(ctx, lb.x, lb.y, lb.w, lb.h, lb.text, cfg, INNER_LINE, INNER_TEXT, INNER_FILL);
+    }
+  }
+
+  // 2) Outer bounding box dimensions (deep blue CAD extension lines)
+  if (asmBoundsOuter && dimData.outer.lines.length > 0) {
+    const OUTER_LINE = '#1d4ed8';
+    const OUTER_EXT = 'rgba(29, 78, 216, 0.62)';
+    const OUTER_FILL = 'rgba(239, 246, 255, 0.97)';
+    const outerPills = [];
+
+    for (const ln of dimData.outer.lines) {
+      // Pick the best visible silhouette candidate edge from the current orbit angle
+      let best = null;
+      for (const cand of ln.candidates) {
+        const s1 = projectWorldPoint(cand.p1, viewW, viewH);
+        const s2 = projectWorldPoint(cand.p2, viewW, viewH);
+        if (!s1 || !s2) continue;
+        const mx = (s1.x + s2.x) * 0.5;
+        const my = (s1.y + s2.y) * 0.5;
+        const score = ln.axis === 1 ? mx : my;
+        if (!best || score > best.score) {
+          best = { s1, s2, mx, my, score };
+        }
+      }
+      if (!best) continue;
+      const { s1, s2, mx, my } = best;
+      const dx = s2.x - s1.x;
+      const dy = s2.y - s1.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 12) continue;
+
+      const ux = dx / len;
+      const uy = dy / len;
+      let nx = -uy;
+      let ny = ux;
+      const toOutX = mx - centerPx.x;
+      const toOutY = my - centerPx.y;
+      const dotOut = nx * toOutX + ny * toOutY;
+      if (Math.abs(dotOut) < 1e-2) {
+        const fallbackX = ln.axis === 1 ? 1 : 0;
+        const fallbackY = ln.axis === 1 ? 0 : 1;
+        if (nx * fallbackX + ny * fallbackY < 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+      } else if (dotOut < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+
+      // Reduce outward offset gently if near viewport borders so outer lines stay visible
+      let effOffset = outOffset;
+      const edgePad = 14;
+      for (const sp of [s1, s2]) {
+        if (nx > 0.15) effOffset = Math.min(effOffset, Math.max(12, (viewW - edgePad - sp.x) / nx));
+        if (nx < -0.15) effOffset = Math.min(effOffset, Math.max(12, (sp.x - edgePad) / (-nx)));
+        if (ny > 0.15) effOffset = Math.min(effOffset, Math.max(12, (viewH - edgePad - sp.y) / ny));
+        if (ny < -0.15) effOffset = Math.min(effOffset, Math.max(12, (sp.y - edgePad) / (-ny)));
+      }
+
+      const q1 = { x: s1.x + nx * effOffset, y: s1.y + ny * effOffset };
+      const q2 = { x: s2.x + nx * effOffset, y: s2.y + ny * effOffset };
+
+      // CAD extension lines with small gap from anchor and slight overshoot
+      ctx.strokeStyle = OUTER_EXT;
+      ctx.lineWidth = Math.max(0.9, cfg.lineWidth * 0.78);
+      ctx.setLineDash([]);
+      const extGap = 4;
+      const extOver = 7;
+      for (const [sp, qp] of [[s1, q1], [s2, q2]]) {
+        ctx.beginPath();
+        ctx.moveTo(sp.x + nx * extGap, sp.y + ny * extGap);
+        ctx.lineTo(qp.x + nx * extOver, qp.y + ny * extOver);
+        ctx.stroke();
+      }
+
+      // Main deep-blue dimension line
+      ctx.strokeStyle = OUTER_LINE;
+      ctx.lineWidth = mainLw;
+      ctx.beginPath();
+      ctx.moveTo(q1.x, q1.y);
+      ctx.lineTo(q2.x, q2.y);
+      ctx.stroke();
+
+      if (len >= arrowLen * 2.2) {
+        drawCadArrowhead(ctx, q1.x, q1.y, -ux, -uy, arrowLen, arrowHalfW, OUTER_LINE);
+        drawCadArrowhead(ctx, q2.x, q2.y, ux, uy, arrowLen, arrowHalfW, OUTER_LINE);
+      }
+
+      const text = `${ln.label} ${formatDimensionValue(ln.value_mm, asmUnit)}`;
+      ctx.font = `700 ${cfg.fontSize}px 'Microsoft YaHei', 'SimHei', sans-serif`;
+      const tw = ctx.measureText(text).width;
+      const w = Math.max(cfg.boxH, tw + cfg.padX * 2 + 2);
+      const pill = {
+        ax: (q1.x + q2.x) * 0.5,
+        ay: (q1.y + q2.y) * 0.5,
+        x: (q1.x + q2.x) * 0.5,
+        y: (q1.y + q2.y) * 0.5,
+        w,
+        h: cfg.boxH,
+        text,
+      };
+      clampPill(pill);
+      outerPills.push(pill);
+    }
+
+    for (const lb of outerPills) {
+      drawCadDimPill(ctx, lb.x, lb.y, lb.w, lb.h, lb.text, cfg, OUTER_LINE, OUTER_LINE, OUTER_FILL);
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawAssemblyLabelsOnCtx(ctx, viewW, viewH, scale = 1) {
+  if (asmLabelMode === 'bounds') {
+    drawCadDimensionBoundsOnCtx(ctx, viewW, viewH, scale);
+    return;
+  }
   const cfg = ASM_SIZE_CONFIGS[asmSize] || ASM_SIZE_CONFIGS.md;
   const labels = computeProjectedLabels(viewW, viewH, cfg);
   ctx.save();
@@ -3443,6 +3761,7 @@ function enterAssemblyMode() {
   assemblyLabelCanvas.classList.remove('hidden');
   btnAssemblyMode.classList.add('active');
   if (btnMobileBrushFab) btnMobileBrushFab.classList.add('hidden');
+  syncAsmBoundsUi();
   resize();
   renderAssemblyOverlay();
 }
@@ -3496,6 +3815,9 @@ function renderAssemblyCompositeCanvas() {
   const scale = 2;
   const headerH = 74;
   const { list, specs, isMultiSpec } = getAssemblyGroups();
+  const isBoundsMode = asmLabelMode === 'bounds';
+  const dimData = isBoundsMode ? computeDimensionBounds(currentPayload?.model?.profiles || []) : null;
+  const boundsParts = isBoundsMode ? getBoundsSummaryParts(dimData, asmUnit) : null;
 
   const colCount = Math.min(6, Math.max(3, Math.floor((canvasW - 48) / 150)));
   const colW = (canvasW - 48) / colCount;
@@ -3516,9 +3838,13 @@ function renderAssemblyCompositeCanvas() {
   const singleSummaryItems = list.map((g) => `${fmtAsmLength(g.length_mm, asmUnit)}${unitSuffix}×${g.count}`);
   const singleSummaryLines = layoutTokenWrappedLines(mctx, singleSummaryItems, summaryMaxW);
 
+  const boundsInnerLines = (isBoundsMode && asmBoundsInner && boundsParts.innerGroups.length)
+    ? layoutTokenWrappedLines(mctx, boundsParts.innerGroups, Math.max(160, canvasW - 24 - 134))
+    : [];
+
   // Pre-measure multi-spec swatch rows so they wrap cleanly inside canvasW
   const specRows = [];
-  if (isMultiSpec) {
+  if (!isBoundsMode && isMultiSpec) {
     mctx.font = specDescFont;
     let curRow = [];
     let sx = 118;
@@ -3537,7 +3863,13 @@ function renderAssemblyCompositeCanvas() {
   }
 
   let footerH = 74;
-  if (isMultiSpec) {
+  if (isBoundsMode) {
+    let rowsH = 0;
+    if (asmBoundsOuter) rowsH += 26;
+    if (asmBoundsInner) rowsH += Math.max(1, boundsInnerLines.length) * summaryLineH + 6;
+    if (!asmBoundsOuter && !asmBoundsInner) rowsH = 24;
+    footerH = 34 + rowsH;
+  } else if (isMultiSpec) {
     const specRowH = Math.max(1, specRows.length) * 24;
     const totalRows = specs.reduce((acc, sm) => {
       const n = list.filter((g) => g.spec === sm.spec).length;
@@ -3589,16 +3921,22 @@ function renderAssemblyCompositeCanvas() {
   ctx.font = "800 22px 'Microsoft YaHei', 'SimHei', sans-serif";
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`${titleBase} — 铝型材组装尺寸标识图`, 24, 30);
+  ctx.fillText(
+    isBoundsMode ? `${titleBase} — 铝型材内外尺寸图` : `${titleBase} — 铝型材组装尺寸标识图`,
+    24,
+    30
+  );
 
   const sz = currentPayload.summary.bounds_mm?.size || [0, 0, 0];
-  const boundsCm = `${Math.round(sz[0] / 10)}×${Math.round(sz[2] / 10)}×${Math.round(sz[1] / 10)} cm`;
+  const boundsText = isBoundsMode
+    ? `${formatDimensionValue(dimData.outer.width_mm, asmUnit)}×${formatDimensionValue(dimData.outer.depth_mm, asmUnit)}×${formatDimensionValue(dimData.outer.height_mm, asmUnit)} ${unitSuffix}`
+    : `${Math.round(sz[0] / 10)}×${Math.round(sz[2] / 10)}×${Math.round(sz[1] / 10)} cm`;
   const specLabel = isMultiSpec
     ? specs.map((s) => `${s.spec}×${s.totalCount}`).join(' + ')
     : (orderMeta.profile_finish || specs[0]?.spec || '');
   ctx.fillStyle = '#475569';
   ctx.font = "600 13px 'Microsoft YaHei', 'SimHei', sans-serif";
-  ctx.fillText(`外框尺寸：${boundsCm}    型材：${specLabel}    单位：${asmUnit}`, 24, 56);
+  ctx.fillText(`外框尺寸：${boundsText}    型材：${specLabel}    单位：${asmUnit}`, 24, 56);
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -3637,7 +3975,47 @@ function renderAssemblyCompositeCanvas() {
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  if (isMultiSpec) {
+  if (isBoundsMode) {
+    if (asmBoundsOuter) {
+      roundRectPath(ctx, 24, fy - 7, 14, 14, 3);
+      ctx.fillStyle = '#eff6ff';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#1d4ed8';
+      ctx.stroke();
+      ctx.fillStyle = '#1d4ed8';
+      ctx.font = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.fillText('外框总尺寸：', 46, fy);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(boundsParts.outerText, 134, fy);
+      fy += 26;
+    }
+    if (asmBoundsInner) {
+      roundRectPath(ctx, 24, fy - 7, 14, 14, 3);
+      ctx.fillStyle = '#ecfdf5';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#059669';
+      ctx.stroke();
+      ctx.fillStyle = '#047857';
+      ctx.font = "700 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.fillText('内框净空：', 46, fy);
+      ctx.fillStyle = '#0f172a';
+      if (boundsInnerLines.length > 0) {
+        boundsInnerLines.forEach((line, lIdx) => {
+          ctx.fillText(line, 134, fy + lIdx * summaryLineH);
+        });
+      } else {
+        ctx.fillStyle = '#64748b';
+        ctx.fillText('无可测封闭内空', 134, fy);
+      }
+    }
+    if (!asmBoundsOuter && !asmBoundsInner) {
+      ctx.fillStyle = '#64748b';
+      ctx.font = "600 12.5px 'Microsoft YaHei', 'SimHei', sans-serif";
+      ctx.fillText('提示：请在上方勾选「外框」或「内空」以显示对应尺寸', 24, fy);
+    }
+  } else if (isMultiSpec) {
     // Spec mapping header with wrapped border-style swatches
     ctx.fillStyle = '#0f172a';
     ctx.font = "700 12.5px 'Microsoft YaHei', 'SimHei', sans-serif";
@@ -3732,7 +4110,8 @@ function renderAssemblyCompositeCanvas() {
 
 function getAssemblyPngFilename() {
   const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.scene$/i, '');
-  return `${baseName}_尺寸标识图.png`;
+  const suffix = asmLabelMode === 'bounds' ? '内外尺寸图' : '尺寸标识图';
+  return `${baseName}_${suffix}.png`;
 }
 
 function downloadBlob(blob, filename) {
@@ -3875,9 +4254,21 @@ assemblyBarEl.querySelectorAll('[data-asm-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
     asmLabelMode = btn.dataset.asmMode;
     assemblyBarEl.querySelectorAll('[data-asm-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+    syncAsmBoundsUi();
     renderAssemblyOverlay();
   });
 });
+if (asmBoundsTogglesEl) {
+  asmBoundsTogglesEl.querySelectorAll('[data-asm-bounds]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.asmBounds;
+      if (kind === 'outer') asmBoundsOuter = !asmBoundsOuter;
+      else if (kind === 'inner') asmBoundsInner = !asmBoundsInner;
+      syncAsmBoundsUi();
+      renderAssemblyOverlay();
+    });
+  });
+}
 assemblyBarEl.querySelectorAll('[data-asm-unit]').forEach((btn) => {
   btn.addEventListener('click', () => {
     asmUnit = btn.dataset.asmUnit;

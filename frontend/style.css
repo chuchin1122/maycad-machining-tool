@@ -332,6 +332,8 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   cursor: pointer;
 }
 .seg-btn.active { background: #2563eb; color: #ffffff; font-weight: 600; }
+.asm-bounds-toggles .seg-btn[data-asm-bounds="outer"].active { background: #1d4ed8; color: #ffffff; }
+.asm-bounds-toggles .seg-btn[data-asm-bounds="inner"].active { background: #059669; color: #ffffff; }
 
 .drop-overlay {
   position: absolute; inset: 12px; border: 2px dashed var(--accent); border-radius: 10px;
