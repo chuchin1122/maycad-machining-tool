@@ -7,7 +7,7 @@
 
 export const MCTOOL_FORMAT = 'mctool';
 export const MCTOOL_FORMAT_VERSION = 1;
-export const MCTOOL_APP_VERSION = 'v2.0.0-beta.9';
+export const MCTOOL_APP_VERSION = 'v2.0.0-beta.10';
 
 const UTF8_BOM_BYTES = new Uint8Array([0xef, 0xbb, 0xbf]);
 
@@ -275,6 +275,36 @@ export function parseMctoolText(rawText) {
     throw new Error('.mctool 缺少 project 字段');
   }
   return obj;
+}
+
+/**
+ * Backward-compatible raw `.scene` text extractor for recent-file cache entries.
+ * Never trims or normalizes LF/CRLF. Supports legacy field aliases from pre-beta.6 caches.
+ */
+export function extractRawSceneFromCacheEntry(entry) {
+  if (!entry || typeof entry !== 'object') {
+    return { rawSceneText: '', rawSceneHasBom: false, rawSceneFileName: '' };
+  }
+  const candidates = [
+    entry.rawSceneText,
+    entry.raw_scene_text,
+    entry.sceneContent,
+    entry.scene_content,
+    entry.sceneText,
+    entry.xml,
+    entry.content,
+    entry.text,
+  ];
+  let rawSceneText = '';
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.length > 0) {
+      rawSceneText = c;
+      break;
+    }
+  }
+  const hasBom = Boolean(entry.rawSceneHasBom ?? entry.has_bom ?? entry.hasBom);
+  const fileName = String(entry.rawSceneFileName || entry.sceneFileName || entry.scene_file_name || entry.filename || '');
+  return { rawSceneText, rawSceneHasBom: hasBom, rawSceneFileName: fileName };
 }
 
 /**

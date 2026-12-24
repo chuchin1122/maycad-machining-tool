@@ -20,6 +20,7 @@ import {
   serializeMctoolBundle,
   parseMctoolText,
   isMctoolText,
+  extractRawSceneFromCacheEntry,
   migrateProjectOnSceneUpdate,
 } from './core/project_bundle.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
@@ -46,6 +47,7 @@ const pmUpdateScene = document.getElementById('pmUpdateScene');
 const pmExportRawScene = document.getElementById('pmExportRawScene');
 const projectInputEl = document.getElementById('projectInput');
 const updateSceneInputEl = document.getElementById('updateSceneInput');
+const attachSourceSceneInputEl = document.getElementById('attachSourceSceneInput');
 const saveMctoolModalEl = document.getElementById('saveMctoolModal');
 const mctoolFilenameInputEl = document.getElementById('mctoolFilenameInput');
 const chkMctoolSanitizeEl = document.getElementById('chkMctoolSanitize');
@@ -231,6 +233,7 @@ let compileResult = null;
 let rawSceneText = '';
 let rawSceneHasBom = false;
 let rawSceneFileName = '';
+let pendingAfterAttachSource = null; // 'save_mctool' | 'export_raw_scene' | null
 function defaultOrderMeta() {
   const now = new Date();
   const yyyy = now.getFullYear();
@@ -2519,6 +2522,91 @@ function closeRecentDropdown() {
   recentDropdownMenuEl.classList.add('hidden');
 }
 
+function tryRecoverRawSceneFromRecent(targetName = '') {
+  if (rawSceneText) return true;
+  const recent = loadRecentFiles();
+  const norm = (s) => String(s || '').trim().toLowerCase();
+  const target = norm(targetName || currentPayload?.summary?.source_file || '');
+  const baseTarget = norm(deriveSceneFilename(target));
+  for (const it of recent) {
+    const ext = extractRawSceneFromCacheEntry(it);
+    if (!ext.rawSceneText) continue;
+    const n1 = norm(it.filename);
+    const n2 = norm(ext.rawSceneFileName);
+    if (!target || n1 === target || n2 === target || norm(deriveSceneFilename(n1)) === baseTarget || norm(deriveSceneFilename(n2)) === baseTarget) {
+      rawSceneText = ext.rawSceneText;
+      rawSceneHasBom = ext.rawSceneHasBom;
+      rawSceneFileName = ext.rawSceneFileName || currentPayload?.summary?.source_file || it.filename || '';
+      return true;
+    }
+  }
+  return false;
+}
+
+function promptAttachSourceScene(afterAction) {
+  const targetName = deriveSceneFilename(rawSceneFileName || currentPayload?.summary?.source_file || 'frame.scene');
+  const msg = `当前图纸来自早期缓存，缺少原始 .scene 源文件文本。\n请选择电脑上对应的「${targetName}」补齐源数据，补齐后将保留你当前的全部标注并立即继续。`;
+  if (!confirm(msg)) return;
+  pendingAfterAttachSource = afterAction;
+  attachSourceSceneInputEl?.click();
+}
+
+function restoreRecentEntry(entry) {
+  if (!entry || !entry.payload) return false;
+  const ext = extractRawSceneFromCacheEntry(entry);
+  rawSceneText = ext.rawSceneText;
+  rawSceneHasBom = ext.rawSceneHasBom;
+  rawSceneFileName = ext.rawSceneFileName || entry.filename || '';
+  const ok = applyLoadedModel(entry.payload, entry.filename);
+  if (ok && entry.project && typeof entry.project === 'object') {
+    applyProjectState(entry.project);
+    undoStack = [];
+    redoStack = [];
+    updateUndoButtons();
+    refreshCompiled();
+  }
+  return ok;
+}
+
+if (attachSourceSceneInputEl) {
+  attachSourceSceneInputEl.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const action = pendingAfterAttachSource;
+    pendingAfterAttachSource = null;
+    if (!file || !currentPayload) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const { content, has_bom: hasBom } = decodeSceneBytes(buf);
+      const parsedModel = parseSceneText(content, file.name);
+      const curCount = currentPayload.model?.profiles?.length || 0;
+      const newCount = parsedModel.profiles?.length || 0;
+      rawSceneText = content;
+      rawSceneHasBom = hasBom;
+      rawSceneFileName = file.name;
+      // Persist recovered raw text back into recent cache without clearing current annotations
+      saveRecentFileEntry({
+        filename: currentPayload.summary?.source_file || file.name,
+        size: file.size || content.length,
+        openedAt: new Date().toISOString(),
+        payload: currentPayload,
+        rawSceneText: content,
+        rawSceneHasBom: hasBom,
+        rawSceneFileName: file.name,
+      });
+      if (newCount !== curCount) {
+        alert(`已补齐源数据（但请注意：所选 .scene 型材数为 ${newCount} 根，当前画布为 ${curCount} 根），已保留当前全部标注。`);
+      } else {
+        showToast('已补齐原始 .scene，全部标注已保留');
+      }
+      if (action === 'save_mctool') openSaveMctoolModal();
+      else if (action === 'export_raw_scene') exportRawSceneFile();
+    } catch (err) {
+      alert(`补齐源 .scene 失败：${err.message}`);
+    }
+  });
+}
+
 function populateRecentFilesContainer(containerEl, onClose, selectedValue = currentDropdownValue) {
   if (!containerEl) return;
   const recent = loadRecentFiles();
@@ -2583,10 +2671,7 @@ function populateRecentFilesContainer(containerEl, onClose, selectedValue = curr
       row.addEventListener('click', () => {
         if (onClose) onClose();
         if (it.payload) {
-          rawSceneText = typeof it.rawSceneText === 'string' ? it.rawSceneText : '';
-          rawSceneHasBom = Boolean(it.rawSceneHasBom);
-          rawSceneFileName = it.rawSceneFileName || it.filename || '';
-          applyLoadedModel(it.payload, it.filename);
+          restoreRecentEntry(it);
           renderFileDropdown(val);
         }
       });
@@ -2667,8 +2752,12 @@ function buildCurrentProjectPayload() {
 }
 
 function exportRawSceneFile() {
-  if (!currentPayload || !rawSceneText) {
-    alert('当前未缓存原始 .scene 源文本（可能来自旧版浏览器最近记录），请重新打开原 .scene 或 .mctool 文件。');
+  if (!currentPayload) {
+    alert('请先打开一个 .scene 或 .mctool 文件。');
+    return;
+  }
+  if (!rawSceneText && !tryRecoverRawSceneFromRecent()) {
+    promptAttachSourceScene('export_raw_scene');
     return;
   }
   const bytes = encodeSceneBytes(rawSceneText, rawSceneHasBom);
@@ -2678,8 +2767,12 @@ function exportRawSceneFile() {
 }
 
 function openSaveMctoolModal() {
-  if (!currentPayload || !rawSceneText) {
+  if (!currentPayload) {
     alert('请先打开一个 .scene 或 .mctool 文件后再保存工程。');
+    return;
+  }
+  if (!rawSceneText && !tryRecoverRawSceneFromRecent()) {
+    promptAttachSourceScene('save_mctool');
     return;
   }
   if (mctoolFilenameInputEl) {
@@ -2864,6 +2957,17 @@ async function importMctoolFile(file, preReadText = null) {
     refreshCompiled();
 
     const annCount = Object.keys(annotations || {}).length;
+    saveRecentFileEntry({
+      filename: file.name,
+      size: file.size || rawText.length,
+      openedAt: new Date().toISOString(),
+      payload: data,
+      rawSceneText: sceneContent,
+      rawSceneHasBom: hasBom,
+      rawSceneFileName: sceneName,
+      project: bundle.project,
+    });
+    renderFileDropdown('recent:0');
     showStatusOk(`已加载工程 ${file.name}（${annCount} 处标注）`);
     showToast(`已加载工程：${file.name}（恢复 ${annCount} 处标注）`);
     if (recentDropdownLabelEl) recentDropdownLabelEl.textContent = file.name;
@@ -3815,7 +3919,7 @@ async function init() {
   const recent = loadRecentFiles();
   renderFileDropdown(recent.length > 0 ? 'recent:0' : 'sample:sample-3030-3060-mix.scene');
   if (recent.length > 0 && recent[0].payload) {
-    applyLoadedModel(recent[0].payload, recent[0].filename);
+    restoreRecentEntry(recent[0]);
   } else {
     await loadSample('sample-3030-3060-mix.scene');
   }
