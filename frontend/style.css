@@ -809,6 +809,26 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   align-items: center;
   gap: 8px;
 }
+.preview-mode-row {
+  justify-content: space-between;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.preview-mode-seg .seg-btn {
+  padding: 3px 11px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.preview-mode-seg .seg-btn[data-preview-submode="explode"].active {
+  background: #d97706;
+  color: #ffffff;
+}
+.preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.preview-pane.hidden { display: none !important; }
 .preview-step-label {
   flex: 1 1 auto;
   min-width: 0;

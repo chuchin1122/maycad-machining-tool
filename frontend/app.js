@@ -123,6 +123,8 @@ const btnExportAnimVideo = document.getElementById('btnExportAnimVideo');
 const previewExplodeSliderEl = document.getElementById('previewExplodeSlider');
 const previewExplodeValueEl = document.getElementById('previewExplodeValue');
 const btnExportExplodedPng = document.getElementById('btnExportExplodedPng');
+const previewStepsPaneEl = document.getElementById('previewStepsPane');
+const previewExplodePaneEl = document.getElementById('previewExplodePane');
 const previewStepLabelEl = document.getElementById('previewStepLabel');
 const previewStepSliderEl = document.getElementById('previewStepSlider');
 const chkUpcomingWireframeEl = document.getElementById('chkUpcomingWireframe');
@@ -286,6 +288,7 @@ let previewAnimPhase = 'hold';
 let previewAnimFlyProgress = 1;
 let previewCalloutAlpha = 1;
 let previewCalloutFadeStartMs = 0;
+let previewSubMode = 'steps'; // 'steps' | 'explode'
 let previewExplodeFactor = 0; // 0..1
 let previewCamAnim = null;
 let previewActiveRecorder = null;
@@ -1365,7 +1368,7 @@ function updateStartMarker() {
 }
 
 function updateProfileMaterials() {
-  if (previewMode && previewExplodeFactor > 0) {
+  if (previewMode && (previewSubMode === 'explode' || previewExplodeFactor > 0)) {
     // Exploded view: all profiles crisp solid natural aluminum (no highlight / no wireframe)
     for (const m of profileMeshes) {
       m.visible = true;
@@ -4346,6 +4349,8 @@ function animate(nowMs = performance.now()) {
   requestAnimationFrame(animate);
   if (previewMode && previewAnimMode !== 'idle') {
     stepPreviewAnimationLoop(nowMs);
+  } else if (previewMode && previewCamAnim) {
+    updateCameraTransition(nowMs);
   }
   controls.update();
   renderer.render(scene, camera);
@@ -4712,6 +4717,85 @@ function stepPreviewAnimationLoop(nowMs) {
   }
 }
 
+function syncPreviewSubModeUi() {
+  const isExplode = previewSubMode === 'explode';
+  if (previewStepsPaneEl) previewStepsPaneEl.classList.toggle('hidden', isExplode);
+  if (previewExplodePaneEl) previewExplodePaneEl.classList.toggle('hidden', !isExplode);
+  if (previewStepLabelEl) previewStepLabelEl.classList.toggle('hidden', isExplode);
+  if (previewBarEl) {
+    const rec = previewAnimMode === 'recording';
+    previewBarEl.querySelectorAll('[data-preview-submode]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.previewSubmode === previewSubMode);
+      b.disabled = rec;
+    });
+  }
+}
+
+function computeFullModelTargetCamera() {
+  const profiles = currentPayload?.model?.profiles || [];
+  if (!profiles.length) return null;
+  const box = new THREE.Box3();
+  for (const p of profiles) {
+    box.expandByPoint(new THREE.Vector3(...p.start_xyz));
+    box.expandByPoint(new THREE.Vector3(...p.end_xyz));
+  }
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z, 260);
+  const fovRad = THREE.MathUtils.degToRad(camera.fov);
+  const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.56;
+  const dir = new THREE.Vector3(0.85, 0.56, 1.12).normalize();
+  return {
+    position: center.clone().addScaledVector(dir, dist),
+    target: center,
+  };
+}
+
+function setPreviewSubMode(mode) {
+  if (!previewMode || previewAnimMode === 'recording') return;
+  const next = mode === 'explode' ? 'explode' : 'steps';
+  if (next === previewSubMode) return;
+  previewSubMode = next;
+  syncPreviewSubModeUi();
+
+  if (next === 'explode') {
+    stopPreviewPlayback(false);
+    previewExplodeFactor = 0;
+    syncExplodeControlsUi();
+    resetAllProfileTransforms();
+    annotationsGroup.visible = false;
+    jointsGroup.visible = false;
+    markerGroup.visible = false;
+    if (assemblyLabelCanvas) {
+      const cctx = assemblyLabelCanvas.getContext('2d');
+      cctx?.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
+    }
+    updateProfileMaterials();
+    // Smoothly pull camera back (~0.42s) to frame the entire intact model
+    const dest = computeFullModelTargetCamera();
+    if (dest) {
+      previewCamAnim = {
+        fromPos: camera.position.clone(),
+        fromTarget: controls.target.clone(),
+        toPos: dest.position,
+        toTarget: dest.target,
+        startMs: performance.now(),
+        durationMs: 420,
+      };
+    }
+  } else {
+    previewExplodeFactor = 0;
+    previewCamAnim = null;
+    syncExplodeControlsUi();
+    resetAllProfileTransforms();
+    updateProfileMaterials();
+    rebuildJointAndAnnotationVisuals();
+    annotationsGroup.visible = true;
+    previewCalloutFadeStartMs = performance.now();
+    previewCalloutAlpha = 0;
+  }
+}
+
 function syncExplodeControlsUi() {
   const pct = Math.round(previewExplodeFactor * 100);
   if (previewExplodeSliderEl) previewExplodeSliderEl.value = String(pct);
@@ -4720,6 +4804,11 @@ function syncExplodeControlsUi() {
   if (previewExplodeSliderEl) previewExplodeSliderEl.disabled = rec;
   if (previewExplodeValueEl) previewExplodeValueEl.disabled = rec;
   if (btnExportExplodedPng) btnExportExplodedPng.disabled = rec;
+  if (previewBarEl) {
+    previewBarEl.querySelectorAll('[data-preview-submode]').forEach((b) => {
+      b.disabled = rec;
+    });
+  }
 }
 
 function resetExplodeFactor({ restoreVisuals = true } = {}) {
@@ -4728,7 +4817,7 @@ function resetExplodeFactor({ restoreVisuals = true } = {}) {
   syncExplodeControlsUi();
   if (wasExploded) {
     resetAllProfileTransforms();
-    if (restoreVisuals && previewMode) {
+    if (restoreVisuals && previewMode && previewSubMode === 'steps') {
       updateProfileMaterials();
       rebuildJointAndAnnotationVisuals();
       annotationsGroup.visible = true;
@@ -4744,8 +4833,16 @@ function applyExplodeFactor(rawFactor) {
   previewExplodeFactor = factor;
   syncExplodeControlsUi();
 
+  // Keep full intact aluminum frame when dragging back to 0% inside explode tab
   if (factor <= 0) {
     resetAllProfileTransforms();
+    if (previewSubMode === 'explode') {
+      annotationsGroup.visible = false;
+      jointsGroup.visible = false;
+      markerGroup.visible = false;
+      updateProfileMaterials();
+      return;
+    }
     updateProfileMaterials();
     rebuildJointAndAnnotationVisuals();
     annotationsGroup.visible = true;
@@ -5100,7 +5197,7 @@ function renderPreviewCalloutOverlay(nowMs = performance.now()) {
   const h = viewportEl.clientHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   ctx.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
-  if (previewExplodeFactor > 0) return;
+  if (previewSubMode === 'explode' || previewExplodeFactor > 0) return;
 
   let alpha = previewCalloutAlpha;
   if (previewAnimMode === 'idle' && previewCalloutFadeStartMs > 0) {
@@ -5463,6 +5560,10 @@ function syncPreviewBar() {
 
 function gotoPreviewStep(idx) {
   if (!assemblyPlan || !assemblyPlan.steps.length) return;
+  if (previewSubMode !== 'steps') {
+    previewSubMode = 'steps';
+    syncPreviewSubModeUi();
+  }
   resetExplodeFactor({ restoreVisuals: false });
   resetAllProfileTransforms();
   previewStepIdx = Math.max(0, Math.min(assemblyPlan.steps.length - 1, idx));
@@ -5499,10 +5600,12 @@ function enterPreviewMode() {
   recomputeAssemblyPlan(false);
   previewStepIdx = 0;
   previewAnimStepIdx = 0;
+  previewSubMode = 'steps';
   previewExplodeFactor = 0;
   previewCalloutFadeStartMs = performance.now();
   previewCalloutAlpha = 0;
   syncPreviewBar();
+  syncPreviewSubModeUi();
   syncExplodeControlsUi();
   if (previewBarEl) previewBarEl.classList.remove('hidden');
   if (btnPreviewMode) btnPreviewMode.classList.add('active');
@@ -5517,7 +5620,9 @@ function enterPreviewMode() {
 function exitPreviewMode() {
   if (!previewMode) return;
   stopPreviewPlayback();
+  previewSubMode = 'steps';
   resetExplodeFactor({ restoreVisuals: false });
+  resetAllProfileTransforms();
   previewMode = false;
   previewCalloutFadeStartMs = 0;
   previewCalloutAlpha = 0;
@@ -6152,6 +6257,11 @@ if (btnExportExplodedPng) {
   });
 }
 if (previewBarEl) {
+  previewBarEl.querySelectorAll('[data-preview-submode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setPreviewSubMode(btn.dataset.previewSubmode);
+    });
+  });
   previewBarEl.querySelectorAll('[data-anim-speed]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (previewAnimMode === 'recording') return;

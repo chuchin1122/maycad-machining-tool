@@ -126,38 +126,48 @@
           <button id="btnExitAssemblyMode" class="btn">退出标识图</button>
         </div>
         <div id="previewBar" class="preview-bar hidden">
-          <div class="preview-bar-row">
-            <button id="btnStepPrev" class="btn" type="button">上一步</button>
-            <button id="btnStepPlay" class="btn btn-primary" type="button">▶ 播放动画</button>
-            <button id="btnStepReplay" class="btn" type="button" title="重播本步飞入动画">↺</button>
-            <button id="btnStepNext" class="btn" type="button">下一步</button>
+          <div class="preview-bar-row preview-mode-row">
+            <div class="preview-seg preview-mode-seg" role="group" aria-label="预演模式">
+              <button class="seg-btn active" type="button" data-preview-submode="steps">分步组装</button>
+              <button class="seg-btn" type="button" data-preview-submode="explode">整架爆炸</button>
+            </div>
             <span id="previewStepLabel" class="preview-step-label">第 1 / 1 步</span>
             <button id="btnExitPreviewMode" class="btn" type="button">退出预演</button>
           </div>
-          <div class="preview-bar-row">
-            <input id="previewStepSlider" class="preview-slider" type="range" min="0" max="0" value="0" />
-            <label class="preview-wire-toggle" title="以淡线框显示后续尚未安装的步骤">
-              <input id="chkUpcomingWireframe" class="bom-check" type="checkbox" />
-              <span>显示未装线框</span>
-            </label>
-          </div>
-          <div class="preview-bar-row preview-anim-row">
-            <div class="preview-seg" role="group" aria-label="播放倍速">
-              <button class="seg-btn" type="button" data-anim-speed="0.5">0.5x</button>
-              <button class="seg-btn active" type="button" data-anim-speed="1">1x</button>
-              <button class="seg-btn" type="button" data-anim-speed="2">2x</button>
+          <div id="previewStepsPane" class="preview-pane">
+            <div class="preview-bar-row">
+              <button id="btnStepPrev" class="btn" type="button">上一步</button>
+              <button id="btnStepPlay" class="btn btn-primary" type="button">▶ 播放动画</button>
+              <button id="btnStepReplay" class="btn" type="button" title="重播本步飞入动画">↺</button>
+              <button id="btnStepNext" class="btn" type="button">下一步</button>
+              <label class="preview-wire-toggle" title="以淡线框显示后续尚未安装的步骤">
+                <input id="chkUpcomingWireframe" class="bom-check" type="checkbox" />
+                <span>显示未装线框</span>
+              </label>
             </div>
-            <div class="preview-seg" role="group" aria-label="机位模式">
-              <button class="seg-btn active" type="button" data-anim-cam="auto">自动跟随</button>
-              <button class="seg-btn" type="button" data-anim-cam="fixed">固定机位</button>
+            <div class="preview-bar-row">
+              <input id="previewStepSlider" class="preview-slider" type="range" min="0" max="0" value="0" />
             </div>
-            <button id="btnExportAnimVideo" class="btn preview-export-btn" type="button" title="录制完整分步飞入动画并导出 MP4/WebM 视频">导出视频</button>
+            <div class="preview-bar-row preview-anim-row">
+              <div class="preview-seg" role="group" aria-label="播放倍速">
+                <button class="seg-btn" type="button" data-anim-speed="0.5">0.5x</button>
+                <button class="seg-btn active" type="button" data-anim-speed="1">1x</button>
+                <button class="seg-btn" type="button" data-anim-speed="2">2x</button>
+              </div>
+              <div class="preview-seg" role="group" aria-label="机位模式">
+                <button class="seg-btn active" type="button" data-anim-cam="auto">自动跟随</button>
+                <button class="seg-btn" type="button" data-anim-cam="fixed">固定机位</button>
+              </div>
+              <button id="btnExportAnimVideo" class="btn preview-export-btn" type="button" title="录制完整分步飞入动画并导出 MP4/WebM 视频">导出视频</button>
+            </div>
           </div>
-          <div class="preview-bar-row preview-explode-row">
-            <span class="preview-explode-label">爆炸</span>
-            <input id="previewExplodeSlider" class="preview-slider preview-explode-slider" type="range" min="0" max="100" value="0" title="拖动展开半成品层级爆炸图（0%~60% 半成品分层，60%~100% 内部微散；双击归零）" />
-            <button id="previewExplodeValue" class="preview-explode-val" type="button" title="点击一键归 0%">0%</button>
-            <button id="btnExportExplodedPng" class="btn preview-export-btn preview-explode-btn" type="button" title="以当前视角导出高清爆炸图 PNG">导出爆炸图</button>
+          <div id="previewExplodePane" class="preview-pane hidden">
+            <div class="preview-bar-row preview-explode-row">
+              <span class="preview-explode-label">爆炸</span>
+              <input id="previewExplodeSlider" class="preview-slider preview-explode-slider" type="range" min="0" max="100" value="0" title="拖动展开半成品层级爆炸图（0%~60% 半成品分层，60%~100% 内部微散；双击归零）" />
+              <button id="previewExplodeValue" class="preview-explode-val" type="button" title="点击一键归 0%">0%</button>
+              <button id="btnExportExplodedPng" class="btn preview-export-btn preview-explode-btn" type="button" title="以当前视角导出高清爆炸图 PNG">导出爆炸图</button>
+            </div>
           </div>
         </div>
         <div id="dropOverlay" class="drop-overlay hidden">松开以打开 .mctool 工程文件或 .scene 图纸</div>
