@@ -21,11 +21,11 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.5</span></div>
+      <div class="brand">MayCAD 加工标注 <span class="badge">v2.0.0-beta.6</span></div>
       <div class="toolbar-group">
-        <label class="btn btn-accent-outline" title="打开本地 .scene 文件（也可直接拖入视口）">
-          打开 .scene
-          <input id="fileInput" type="file" accept=".scene" hidden />
+        <label class="btn btn-accent-outline" title="打开本地 .mctool / .scene / .project.json（也可直接拖入视口）">
+          打开文件
+          <input id="fileInput" type="file" accept=".mctool,.scene,.json,application/json,text/xml,application/octet-stream" hidden />
         </label>
         <div id="recentDropdown" class="dropdown">
           <button id="recentDropdownBtn" class="btn dropdown-trigger" type="button">
@@ -57,11 +57,21 @@
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
-        <button id="btnExportProject" class="btn">保存工程</button>
-        <label class="btn" title="打开 .project.json 工程存档">
-          打开工程
-          <input id="projectInput" type="file" accept=".json,.project.json" hidden />
-        </label>
+        <button id="btnExportProject" class="btn" type="button" title="打包保存单文件 .mctool 工程">保存工程</button>
+        <div id="projectDropdown" class="dropdown">
+          <button id="projectDropdownBtn" class="btn dropdown-trigger project-dd-trigger" type="button">
+            <span>工程</span>
+            <span class="dropdown-caret">▾</span>
+          </button>
+          <div id="projectDropdownMenu" class="dropdown-menu dropdown-menu-right hidden">
+            <button id="pmOpenProject" class="dd-item dd-action" type="button">打开工程 (.mctool / .json)</button>
+            <button id="pmUpdateScene" class="dd-item dd-action" type="button">更新源 .scene</button>
+            <button id="pmExportRawScene" class="dd-item dd-action" type="button">导出原始 .scene</button>
+            <button id="pmExportLegacyJson" class="dd-item dd-action" type="button">导出旧版 .project.json</button>
+          </div>
+        </div>
+        <input id="projectInput" type="file" accept=".mctool,.scene,.json,application/json,text/xml,application/octet-stream" hidden />
+        <input id="updateSceneInput" type="file" accept=".scene,text/xml,application/octet-stream" hidden />
       </div>
       <div id="statusText" class="status-text">就绪</div>
     </header>
@@ -71,7 +81,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.0.0-beta.5</span>
+        <span class="badge mobile-badge">v2.0.0-beta.6</span>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -126,7 +136,7 @@
             </label>
           </div>
         </div>
-        <div id="dropOverlay" class="drop-overlay hidden">松开以上传 .scene 文件</div>
+        <div id="dropOverlay" class="drop-overlay hidden">松开以打开 .mctool / .scene / .project.json 文件</div>
         <div id="hoverTooltip" class="hover-tooltip hidden"></div>
         <button id="btnMobileBrushFab" class="mobile-brush-fab" type="button" aria-label="切换标注画笔">
           <span id="mobileBrushDot" class="mobile-brush-dot"></span>
@@ -241,6 +251,45 @@
     </div>
   </div>
 
+  <!-- Save .mctool Bundle Modal -->
+  <div id="saveMctoolModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <span>保存单文件工程（.mctool）</span>
+        <button id="btnCloseSaveMctool" class="btn-link" type="button">关闭</button>
+      </div>
+      <div class="modal-body-stack">
+        <p class="modal-desc">将原始 <code>.scene</code>（无损保留 BOM 与换行符）及全部标注、组装步骤、名称覆写打包为单个 <code>.mctool</code> 文件。</p>
+        <label class="field-row">
+          <span class="field-label">文件名</span>
+          <input id="mctoolFilenameInput" type="text" class="field-input" placeholder="frame.mctool" autocomplete="off" />
+        </label>
+        <label class="checkbox-row">
+          <input id="chkMctoolSanitize" type="checkbox" />
+          <span>去除客户名 / 日期 / 内部备用量（外发脱敏）</span>
+        </label>
+        <div class="modal-actions-row">
+          <button id="btnExportLegacyFromModal" class="btn" type="button">导出旧版 .project.json</button>
+          <button id="btnConfirmExportMctool" class="btn btn-primary" type="button">导出 .mctool</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Source .scene Update Migration Report Modal -->
+  <div id="sceneUpdateModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <span>源 .scene 更新与标注迁移结果</span>
+        <button id="btnCloseSceneUpdate" class="btn-link" type="button">关闭</button>
+      </div>
+      <div id="sceneUpdateReportBody" class="modal-body-stack"></div>
+      <div class="modal-actions-row" style="padding:0 16px 16px;">
+        <button id="btnConfirmSceneUpdate" class="btn btn-primary" type="button">知道了</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Assembly Diagram Preview Modal -->
   <div id="assemblyPreviewModal" class="modal-backdrop hidden">
     <div class="modal-card modal-sheet">
@@ -269,10 +318,13 @@
       <div class="sheet-body">
         <div class="sheet-group-title">文件与工程</div>
         <div class="sheet-grid">
-          <button id="mBtnOpenScene" class="sheet-action-btn sheet-action-accent" type="button">打开 .scene</button>
+          <button id="mBtnOpenScene" class="sheet-action-btn sheet-action-accent" type="button">打开 .mctool / .scene</button>
           <button id="mBtnRecentFiles" class="sheet-action-btn" type="button">最近打开文件</button>
-          <button id="mBtnExportProject" class="sheet-action-btn" type="button">保存工程</button>
+          <button id="mBtnExportProject" class="sheet-action-btn" type="button">保存 .mctool</button>
           <button id="mBtnOpenProject" class="sheet-action-btn" type="button">打开工程</button>
+          <button id="mBtnUpdateScene" class="sheet-action-btn" type="button">更新源 .scene</button>
+          <button id="mBtnExportRawScene" class="sheet-action-btn" type="button">导出原始 .scene</button>
+          <button id="mBtnExportLegacyJson" class="sheet-action-btn" type="button">导出旧版 JSON</button>
         </div>
         <div class="sheet-group-title">视图与操作</div>
         <div class="sheet-grid">

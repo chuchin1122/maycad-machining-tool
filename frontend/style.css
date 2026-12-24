@@ -1436,6 +1436,122 @@ select:hover, .btn:hover:not(:disabled) { background: #3b4452; border-color: #4b
   }
 }
 
+.project-dd-trigger {
+  max-width: none;
+  min-width: auto;
+  justify-content: center;
+}
+.dropdown-menu-right {
+  left: auto;
+  right: 0;
+  min-width: 196px;
+}
+.dd-action {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 8px 12px;
+}
+.dd-action:hover {
+  background: rgba(59, 130, 246, 0.16);
+  color: #dbeafe;
+}
+.modal-compact {
+  width: min(460px, 94vw);
+}
+.modal-body-stack {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.modal-desc {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin: 0;
+}
+.modal-desc code {
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+.field-input {
+  width: 100%;
+  padding: 7px 10px !important;
+  font-size: 13px !important;
+}
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+.modal-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.mig-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.mig-stat-card {
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 8px;
+  text-align: center;
+}
+.mig-stat-num {
+  font-size: 18px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+.mig-stat-num.ok { color: #34d399; }
+.mig-stat-num.warn { color: #fbbf24; }
+.mig-stat-num.del { color: #f87171; }
+.mig-stat-lbl {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.mig-detail-box {
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #cbd5e1;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.mig-detail-box div + div { margin-top: 4px; }
+
 .manual-preview-host {
   display: flex;
   flex-direction: column;

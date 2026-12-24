@@ -9,6 +9,19 @@ import { detectJoints } from './core/joint_detector.js';
 import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec, buildUnifiedPartIndex } from './core/compiler.js';
 import { buildAssemblyPlan } from './core/assembly_engine.js';
 import { GUIDE_PROCESS_META, GUIDE_PROCESS_ORDER, resolveGuideBaseInfo } from './core/qrcode_svg.js';
+import {
+  MCTOOL_APP_VERSION,
+  decodeSceneBytes,
+  encodeSceneBytes,
+  deriveMctoolFilename,
+  deriveSceneFilename,
+  computeGeometryFingerprint,
+  buildMctoolBundle,
+  serializeMctoolBundle,
+  parseMctoolText,
+  isMctoolText,
+  migrateProjectOnSceneUpdate,
+} from './core/project_bundle.js';
 import { exportExcelWorkbook } from './core/excel_exporter.js';
 
 // DOM elements
@@ -25,7 +38,28 @@ const btnUndo = document.getElementById('btnUndo');
 const btnRedo = document.getElementById('btnRedo');
 const btnBomModal = document.getElementById('btnBomModal');
 const btnExportProject = document.getElementById('btnExportProject');
+const projectDropdownEl = document.getElementById('projectDropdown');
+const projectDropdownBtnEl = document.getElementById('projectDropdownBtn');
+const projectDropdownMenuEl = document.getElementById('projectDropdownMenu');
+const pmOpenProject = document.getElementById('pmOpenProject');
+const pmUpdateScene = document.getElementById('pmUpdateScene');
+const pmExportRawScene = document.getElementById('pmExportRawScene');
+const pmExportLegacyJson = document.getElementById('pmExportLegacyJson');
 const projectInputEl = document.getElementById('projectInput');
+const updateSceneInputEl = document.getElementById('updateSceneInput');
+const saveMctoolModalEl = document.getElementById('saveMctoolModal');
+const mctoolFilenameInputEl = document.getElementById('mctoolFilenameInput');
+const chkMctoolSanitizeEl = document.getElementById('chkMctoolSanitize');
+const btnConfirmExportMctool = document.getElementById('btnConfirmExportMctool');
+const btnExportLegacyFromModal = document.getElementById('btnExportLegacyFromModal');
+const btnCloseSaveMctool = document.getElementById('btnCloseSaveMctool');
+const sceneUpdateModalEl = document.getElementById('sceneUpdateModal');
+const sceneUpdateReportBodyEl = document.getElementById('sceneUpdateReportBody');
+const btnCloseSceneUpdate = document.getElementById('btnCloseSceneUpdate');
+const btnConfirmSceneUpdate = document.getElementById('btnConfirmSceneUpdate');
+const mBtnUpdateScene = document.getElementById('mBtnUpdateScene');
+const mBtnExportRawScene = document.getElementById('mBtnExportRawScene');
+const mBtnExportLegacyJson = document.getElementById('mBtnExportLegacyJson');
 const statusTextEl = document.getElementById('statusText');
 const dropOverlayEl = document.getElementById('dropOverlay');
 const hoverTooltipEl = document.getElementById('hoverTooltip');
@@ -197,6 +231,9 @@ let rulesConfig = null;
 let bomExtrasConfig = null;
 let currentPayload = null;
 let compileResult = null;
+let rawSceneText = '';
+let rawSceneHasBom = false;
+let rawSceneFileName = '';
 function defaultOrderMeta() {
   const now = new Date();
   const yyyy = now.getFullYear();
@@ -2550,6 +2587,9 @@ function populateRecentFilesContainer(containerEl, onClose, selectedValue = curr
       row.addEventListener('click', () => {
         if (onClose) onClose();
         if (it.payload) {
+          rawSceneText = typeof it.rawSceneText === 'string' ? it.rawSceneText : '';
+          rawSceneHasBom = Boolean(it.rawSceneHasBom);
+          rawSceneFileName = it.rawSceneFileName || it.filename || '';
           applyLoadedModel(it.payload, it.filename);
           renderFileDropdown(val);
         }
@@ -2623,12 +2663,11 @@ function buildProjectExportFilename(sourceFile) {
   return `${base}_${ts}.project.json`;
 }
 
-btnExportProject.addEventListener('click', () => {
-  if (!currentPayload) return;
-  const proj = {
+function buildCurrentProjectPayload() {
+  return {
     schema_version: PROJECT_SCHEMA_VERSION,
     rules_version: rulesConfig?.rules_version || '',
-    source_file: currentPayload.summary.source_file,
+    source_file: rawSceneFileName || currentPayload?.summary?.source_file || '',
     order_meta: orderMeta,
     annotations,
     manual_holes: manualHoles,
@@ -2640,13 +2679,101 @@ btnExportProject.addEventListener('click', () => {
       extra_items: customItems,
     },
   };
+}
+
+function exportLegacyProjectJson() {
+  if (!currentPayload) {
+    alert('请先打开一个 .scene 或 .mctool 文件后再导出工程。');
+    return;
+  }
+  const proj = buildCurrentProjectPayload();
   const blob = new Blob([JSON.stringify(proj, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = buildProjectExportFilename(currentPayload.summary.source_file);
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(blob, buildProjectExportFilename(proj.source_file));
+  showToast('已导出旧版 .project.json');
+}
+
+function exportRawSceneFile() {
+  if (!currentPayload || !rawSceneText) {
+    alert('当前未缓存原始 .scene 源文本（可能来自旧版浏览器最近记录），请重新打开原 .scene 或 .mctool 文件。');
+    return;
+  }
+  const bytes = encodeSceneBytes(rawSceneText, rawSceneHasBom);
+  const outName = deriveSceneFilename(rawSceneFileName || currentPayload.summary.source_file);
+  downloadBlob(new Blob([bytes], { type: 'application/octet-stream' }), outName);
+  showToast(`已无损导出：${outName}`);
+}
+
+function openSaveMctoolModal() {
+  if (!currentPayload || !rawSceneText) {
+    alert('请先打开一个 .scene 或 .mctool 文件后再保存工程。');
+    return;
+  }
+  if (mctoolFilenameInputEl) {
+    mctoolFilenameInputEl.value = deriveMctoolFilename(rawSceneFileName || currentPayload.summary.source_file);
+  }
+  if (chkMctoolSanitizeEl) chkMctoolSanitizeEl.checked = false;
+  saveMctoolModalEl?.classList.remove('hidden');
+  setTimeout(() => mctoolFilenameInputEl?.focus(), 30);
+}
+
+function closeProjectDropdown() {
+  projectDropdownMenuEl?.classList.add('hidden');
+}
+
+btnExportProject.addEventListener('click', openSaveMctoolModal);
+if (projectDropdownBtnEl) {
+  projectDropdownBtnEl.addEventListener('click', (e) => {
+    e.stopPropagation();
+    projectDropdownMenuEl?.classList.toggle('hidden');
+  });
+}
+document.addEventListener('click', (e) => {
+  if (projectDropdownEl && !projectDropdownEl.contains(e.target)) closeProjectDropdown();
+});
+if (pmOpenProject) pmOpenProject.addEventListener('click', () => { closeProjectDropdown(); projectInputEl.click(); });
+if (pmUpdateScene) pmUpdateScene.addEventListener('click', () => {
+  closeProjectDropdown();
+  if (!currentPayload) { alert('请先打开一个已标注的 .mctool 或 .scene 文件。'); return; }
+  updateSceneInputEl?.click();
+});
+if (pmExportRawScene) pmExportRawScene.addEventListener('click', () => { closeProjectDropdown(); exportRawSceneFile(); });
+if (pmExportLegacyJson) pmExportLegacyJson.addEventListener('click', () => { closeProjectDropdown(); exportLegacyProjectJson(); });
+if (btnCloseSaveMctool) btnCloseSaveMctool.addEventListener('click', () => saveMctoolModalEl?.classList.add('hidden'));
+if (saveMctoolModalEl) saveMctoolModalEl.addEventListener('click', (e) => { if (e.target === saveMctoolModalEl) saveMctoolModalEl.classList.add('hidden'); });
+if (btnExportLegacyFromModal) btnExportLegacyFromModal.addEventListener('click', () => { saveMctoolModalEl?.classList.add('hidden'); exportLegacyProjectJson(); });
+if (btnConfirmExportMctool) {
+  btnConfirmExportMctool.addEventListener('click', () => {
+    if (!currentPayload || !rawSceneText) return;
+    try {
+      const sanitize = Boolean(chkMctoolSanitizeEl?.checked);
+      const outName = deriveMctoolFilename(mctoolFilenameInputEl?.value || rawSceneFileName || currentPayload.summary.source_file);
+      const bundle = buildMctoolBundle({
+        appVersion: MCTOOL_APP_VERSION,
+        sceneFileName: rawSceneFileName || currentPayload.summary.source_file,
+        sceneContent: rawSceneText,
+        hasBom: rawSceneHasBom,
+        model: currentPayload.model,
+        project: buildCurrentProjectPayload(),
+        sanitize,
+      });
+      const text = serializeMctoolBundle(bundle);
+      downloadBlob(new Blob([text], { type: 'application/json;charset=utf-8' }), outName);
+      saveMctoolModalEl?.classList.add('hidden');
+      showToast(sanitize ? `已脱敏导出：${outName}` : `已导出单文件工程：${outName}`);
+    } catch (err) {
+      alert(`导出 .mctool 失败: ${err.message}`);
+    }
+  });
+}
+if (btnCloseSceneUpdate) btnCloseSceneUpdate.addEventListener('click', () => sceneUpdateModalEl?.classList.add('hidden'));
+if (btnConfirmSceneUpdate) btnConfirmSceneUpdate.addEventListener('click', () => sceneUpdateModalEl?.classList.add('hidden'));
+if (sceneUpdateModalEl) sceneUpdateModalEl.addEventListener('click', (e) => { if (e.target === sceneUpdateModalEl) sceneUpdateModalEl.classList.add('hidden'); });
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeProjectDropdown();
+    if (saveMctoolModalEl && !saveMctoolModalEl.classList.contains('hidden')) saveMctoolModalEl.classList.add('hidden');
+    if (sceneUpdateModalEl && !sceneUpdateModalEl.classList.contains('hidden')) sceneUpdateModalEl.classList.add('hidden');
+  }
 });
 
 function showStatusError(msg) {
@@ -2718,10 +2845,39 @@ function buildPayloadFromSceneText(xmlText, filename) {
   };
 }
 
-async function importProjectFromFile(file) {
-  if (!file || !currentPayload) return;
+function applyProjectState(project) {
+  orderMeta = { ...defaultOrderMeta(), ...(project.order_meta || {}) };
+  annotations = project.annotations || {};
+  manualHoles = project.manual_holes || [];
+  assemblyOverrides = project.assembly_overrides && typeof project.assembly_overrides === 'object'
+    ? {
+        span_axis_mode: project.assembly_overrides.span_axis_mode === 'X' || project.assembly_overrides.span_axis_mode === 'Z'
+          ? project.assembly_overrides.span_axis_mode
+          : 'auto',
+        profile_step_map: project.assembly_overrides.profile_step_map || {},
+        step_titles: project.assembly_overrides.step_titles || {},
+        step_cameras: project.assembly_overrides.step_cameras || {},
+      }
+    : { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
+  derivedOverrides = project.bom_extras?.derived_overrides || {};
+  spareOverrides = project.bom_extras?.spare_overrides || {};
+  const importedList = project.bom_extras?.custom_items?.length
+    ? project.bom_extras.custom_items
+    : project.bom_extras?.extra_items || bomExtrasConfig?.extra_items || [];
+  customItems = normalizeExtraToCustom(importedList);
+}
+
+async function importProjectFromFile(file, preReadText = null) {
+  if (!file) return;
+  if (!currentPayload) {
+    const msg = '请先打开对应的 .scene 文件，或直接打开单文件 .mctool 工程存档。';
+    showStatusError(msg);
+    alert(msg);
+    return;
+  }
   try {
-    const project = JSON.parse(await file.text());
+    const rawText = preReadText !== null ? preReadText : await file.text();
+    const project = JSON.parse(rawText);
     if (!project || typeof project !== 'object') throw new Error('工程文件格式无效');
     for (const k of ['source_file', 'annotations', 'manual_holes']) {
       if (!(k in project)) throw new Error(`工程文件缺少必填字段: ${k}`);
@@ -2746,28 +2902,12 @@ async function importProjectFromFile(file) {
     }
 
     pushHistory();
-    orderMeta = { ...defaultOrderMeta(), ...(project.order_meta || {}) };
-    annotations = project.annotations || {};
-    manualHoles = project.manual_holes || [];
-    assemblyOverrides = project.assembly_overrides && typeof project.assembly_overrides === 'object'
-      ? {
-          span_axis_mode: project.assembly_overrides.span_axis_mode === 'X' || project.assembly_overrides.span_axis_mode === 'Z'
-            ? project.assembly_overrides.span_axis_mode
-            : 'auto',
-          profile_step_map: project.assembly_overrides.profile_step_map || {},
-          step_titles: project.assembly_overrides.step_titles || {},
-          step_cameras: project.assembly_overrides.step_cameras || {},
-        }
-      : { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
-    derivedOverrides = project.bom_extras?.derived_overrides || {};
-    spareOverrides = project.bom_extras?.spare_overrides || {};
-    const importedList = project.bom_extras?.custom_items?.length
-      ? project.bom_extras.custom_items
-      : project.bom_extras?.extra_items || bomExtrasConfig?.extra_items || [];
-    customItems = normalizeExtraToCustom(importedList);
+    applyProjectState(project);
     refreshCompiled();
     if (warnings.length) {
       alert(`工程已导入，请注意以下提示：\n- ${warnings.join('\n- ')}`);
+    } else {
+      showToast(`已导入工程：${file.name}`);
     }
   } catch (err) {
     const msg = `解析工程文件失败: ${err.message}`;
@@ -2776,11 +2916,176 @@ async function importProjectFromFile(file) {
   }
 }
 
+async function importMctoolFile(file, preReadText = null) {
+  if (!file) return;
+  showStatusOk(`正在打开工程 ${file.name}...`);
+  try {
+    const rawText = preReadText !== null ? preReadText : await file.text();
+    const bundle = parseMctoolText(rawText);
+    const sceneName = bundle.scene.file_name || bundle.project.source_file || deriveSceneFilename(file.name);
+    const sceneContent = bundle.scene.content;
+    const hasBom = Boolean(bundle.scene.has_bom);
+
+    const data = buildPayloadFromSceneText(sceneContent, sceneName);
+    rawSceneText = sceneContent;
+    rawSceneHasBom = hasBom;
+    rawSceneFileName = sceneName;
+
+    const ok = applyLoadedModel(data, sceneName);
+    if (!ok) return;
+
+    applyProjectState(bundle.project);
+    undoStack = [];
+    redoStack = [];
+    updateUndoButtons();
+    refreshCompiled();
+
+    const annCount = Object.keys(annotations || {}).length;
+    showStatusOk(`已加载工程 ${file.name}（${annCount} 处标注）`);
+    showToast(`已加载工程：${file.name}（恢复 ${annCount} 处标注）`);
+    if (recentDropdownLabelEl) recentDropdownLabelEl.textContent = file.name;
+    if (mobileFileTitleEl) mobileFileTitleEl.textContent = file.name;
+  } catch (err) {
+    const msg = `打开 .mctool 失败 (${file.name}): ${err.message}`;
+    showStatusError(msg);
+    alert(msg);
+  }
+}
+
+function renderSceneUpdateReport(report, newFileName) {
+  if (!sceneUpdateReportBodyEl) return;
+  const kept = report.keptAnnotations.length;
+  const review = report.reviewAnnotations.length;
+  const removed = report.removedAnnotations.length;
+  const { added, removed: remP, changed } = report.diff;
+  const lines = [];
+  const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  lines.push(`<div>已切换源图纸为 <strong>${escHtml(newFileName)}</strong></div>`);
+  if (added.length) lines.push(`<div>新增型材 ID：${added.join(', ')}</div>`);
+  if (remP.length) lines.push(`<div>删除型材 ID：${remP.join(', ')}</div>`);
+  if (changed.length) lines.push(`<div>几何改动型材 ID：${changed.join(', ')}</div>`);
+  if (review > 0) {
+    const sample = report.reviewAnnotations.slice(0, 6).map((x) => `${x.joint_id}(#${x.profile_ids.join('/#')})`).join('、');
+    lines.push(`<div style="color:#fbbf24;">待复核节点：${sample}${review > 6 ? ` 等共 ${review} 处` : ''}</div>`);
+  }
+  if (report.removedManualHoles.length || report.reviewManualHoles.length) {
+    lines.push(`<div>手动补孔：保留 ${report.keptManualHoles.length}、待复核 ${report.reviewManualHoles.length}、已移除 ${report.removedManualHoles.length}</div>`);
+  }
+  if (report.removedStepMap.length) {
+    lines.push(`<div>已清理失效步骤指定型材：${report.removedStepMap.join(', ')}</div>`);
+  }
+  if (!added.length && !remP.length && !changed.length && !removed) {
+    lines.push(`<div style="color:#34d399;">所有型材几何未发生变动，全部标注已原样保留。</div>`);
+  }
+  sceneUpdateReportBodyEl.innerHTML =
+    `<div class="mig-stats">` +
+    `<div class="mig-stat-card"><div class="mig-stat-num ok">${kept}</div><div class="mig-stat-lbl">直接保留</div></div>` +
+    `<div class="mig-stat-card"><div class="mig-stat-num warn">${review}</div><div class="mig-stat-lbl">改动需复核</div></div>` +
+    `<div class="mig-stat-card"><div class="mig-stat-num del">${removed}</div><div class="mig-stat-lbl">失效已移除</div></div>` +
+    `</div>` +
+    `<div class="mig-detail-box">${lines.join('')}</div>`;
+  sceneUpdateModalEl?.classList.remove('hidden');
+}
+
+async function updateSourceSceneFile(file) {
+  if (!file || !currentPayload) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const { content: newSceneText, has_bom: newHasBom } = decodeSceneBytes(buf);
+    const newData = buildPayloadFromSceneText(newSceneText, file.name);
+    if (!Array.isArray(newData?.model?.profiles) || newData.model.profiles.length === 0) {
+      alert(`更新失败 (${file.name})：未解析到任何有效型材数据`);
+      return;
+    }
+
+    const oldFp = computeGeometryFingerprint(currentPayload.model);
+    const newFp = computeGeometryFingerprint(newData.model);
+    const curProj = buildCurrentProjectPayload();
+    const { project: migratedProj, report } = migrateProjectOnSceneUpdate({
+      oldFingerprint: oldFp,
+      newFingerprint: newFp,
+      newJoints: newData.joints,
+      newProfiles: newData.model.profiles,
+      project: curProj,
+    });
+
+    rawSceneText = newSceneText;
+    rawSceneHasBom = newHasBom;
+    rawSceneFileName = file.name;
+    migratedProj.source_file = file.name;
+
+    applyLoadedModel(newData, file.name);
+    applyProjectState(migratedProj);
+    undoStack = [];
+    redoStack = [];
+    updateUndoButtons();
+    refreshCompiled();
+
+    saveRecentFileEntry({
+      filename: file.name,
+      size: file.size || newSceneText.length,
+      openedAt: new Date().toISOString(),
+      payload: newData,
+      rawSceneText: newSceneText,
+      rawSceneHasBom: newHasBom,
+      rawSceneFileName: file.name,
+    });
+    renderFileDropdown('recent:0');
+    renderSceneUpdateReport(report, file.name);
+  } catch (err) {
+    const msg = `更新源 .scene 失败 (${file.name}): ${err.message}`;
+    showStatusError(msg);
+    alert(msg);
+  }
+}
+
+async function openAnyFile(file) {
+  if (!file) return;
+  const lower = String(file.name || '').toLowerCase();
+  if (lower.endsWith('.mctool')) {
+    await importMctoolFile(file);
+    return;
+  }
+  if (lower.endsWith('.scene')) {
+    await uploadSceneFile(file);
+    return;
+  }
+  if (lower.endsWith('.json')) {
+    const txt = await file.text();
+    if (isMctoolText(txt)) {
+      await importMctoolFile(file, txt);
+    } else {
+      await importProjectFromFile(file, txt);
+    }
+    return;
+  }
+  // Extension fallback (e.g. mobile browser strips extension): inspect content
+  const txt = await file.text();
+  if (isMctoolText(txt)) {
+    await importMctoolFile(file, txt);
+  } else if (txt.trimStart().startsWith('<?xml') || txt.includes('<scene>')) {
+    await uploadSceneFile(file);
+  } else if (txt.trimStart().startsWith('{')) {
+    await importProjectFromFile(file, txt);
+  } else {
+    const msg = `不支持的文件格式: ${file.name}`;
+    showStatusError(msg);
+    alert(msg);
+  }
+}
+
 projectInputEl.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
-  if (file) await importProjectFromFile(file);
+  if (file) await openAnyFile(file);
 });
+if (updateSceneInputEl) {
+  updateSceneInputEl.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) await updateSourceSceneFile(file);
+  });
+}
 
 async function loadSample(filename) {
   showStatusOk(`正在加载 ${filename}...`);
@@ -2792,8 +3097,12 @@ async function loadSample(filename) {
       alert(msg);
       return;
     }
-    const xmlText = await res.text();
+    const buf = await res.arrayBuffer();
+    const { content: xmlText, has_bom: hasBom } = decodeSceneBytes(buf);
     const data = buildPayloadFromSceneText(xmlText, filename);
+    rawSceneText = xmlText;
+    rawSceneHasBom = hasBom;
+    rawSceneFileName = filename;
     applyLoadedModel(data, filename);
   } catch (err) {
     const msg = `加载内置样本异常 (${filename}): ${err.message}`;
@@ -2803,22 +3112,23 @@ async function loadSample(filename) {
 }
 
 async function uploadSceneFile(file) {
-  if (!file.name.toLowerCase().endsWith('.scene')) {
-    const msg = `仅支持 .scene 文件: ${file.name}`;
-    showStatusError(msg);
-    alert(msg);
-    return;
-  }
   showStatusOk(`正在打开 ${file.name}...`);
   try {
-    const xmlText = await file.text();
+    const buf = await file.arrayBuffer();
+    const { content: xmlText, has_bom: hasBom } = decodeSceneBytes(buf);
     const data = buildPayloadFromSceneText(xmlText, file.name);
+    rawSceneText = xmlText;
+    rawSceneHasBom = hasBom;
+    rawSceneFileName = file.name;
     applyLoadedModel(data, file.name);
     saveRecentFileEntry({
       filename: file.name,
       size: file.size || xmlText.length,
       openedAt: new Date().toISOString(),
       payload: data,
+      rawSceneText: xmlText,
+      rawSceneHasBom: hasBom,
+      rawSceneFileName: file.name,
     });
     renderFileDropdown('recent:0');
   } catch (err) {
@@ -2830,12 +3140,12 @@ async function uploadSceneFile(file) {
 fileInputEl.addEventListener('change', (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
-  if (file) uploadSceneFile(file);
+  if (file) openAnyFile(file);
 });
 
 viewportEl.addEventListener('dragover', (e) => {
   e.preventDefault();
-  dropOverlayEl.textContent = '松开以打开 .scene 或 .project.json 文件';
+  dropOverlayEl.textContent = '松开以打开 .mctool / .scene / .project.json 文件';
   dropOverlayEl.classList.remove('hidden');
 });
 viewportEl.addEventListener('dragleave', (e) => { if (e.target === viewportEl) dropOverlayEl.classList.add('hidden'); });
@@ -2843,15 +3153,7 @@ viewportEl.addEventListener('drop', (e) => {
   e.preventDefault();
   dropOverlayEl.classList.add('hidden');
   const file = e.dataTransfer?.files?.[0];
-  if (!file) return;
-  const lower = file.name.toLowerCase();
-  if (lower.endsWith('.scene')) {
-    uploadSceneFile(file);
-  } else if (lower.endsWith('.json')) {
-    importProjectFromFile(file);
-  } else {
-    showStatusError(`不支持的文件格式: ${file.name}`);
-  }
+  if (file) openAnyFile(file);
 });
 
 function resize() {
@@ -3680,8 +3982,15 @@ if (btnMobileBrushFab) btnMobileBrushFab.addEventListener('click', () => openShe
 
 if (mBtnOpenScene) mBtnOpenScene.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); fileInputEl.click(); });
 if (mBtnRecentFiles) mBtnRecentFiles.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); openSheet(recentFilesModalEl); });
-if (mBtnExportProject) mBtnExportProject.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnExportProject.click(); });
+if (mBtnExportProject) mBtnExportProject.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); openSaveMctoolModal(); });
 if (mBtnOpenProject) mBtnOpenProject.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); projectInputEl.click(); });
+if (mBtnUpdateScene) mBtnUpdateScene.addEventListener('click', () => {
+  closeSheet(mobileMenuSheetEl);
+  if (!currentPayload) { alert('请先打开一个已标注的 .mctool 或 .scene 文件。'); return; }
+  updateSceneInputEl?.click();
+});
+if (mBtnExportRawScene) mBtnExportRawScene.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); exportRawSceneFile(); });
+if (mBtnExportLegacyJson) mBtnExportLegacyJson.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); exportLegacyProjectJson(); });
 if (mBtnResetView) mBtnResetView.addEventListener('click', () => { closeSheet(mobileMenuSheetEl); btnResetView.click(); });
 if (mBtnToggleXray) mBtnToggleXray.addEventListener('click', () => btnToggleXray.click());
 if (mBtnToggleJoints) mBtnToggleJoints.addEventListener('click', () => btnToggleJoints.click());
