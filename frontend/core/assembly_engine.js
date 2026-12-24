@@ -167,23 +167,49 @@ function clusterValues(items, tol) {
   return clusters;
 }
 
-function computeSoftDecomposition(profiles) {
-  if (!profiles.length) {
-    return { spanAxis: 'X', subassemblies: [], profileGroupMap: new Map(), groupRankMap: new Map() };
-  }
+function getConnectedComponents(profileIds, joints) {
+  const memberSet = new Set(profileIds);
+  const adj = new Map();
+  for (const pid of profileIds) adj.set(pid, new Set());
+  let intraJointCount = 0;
 
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  for (const p of profiles) {
-    for (const pt of [p.start_xyz, p.end_xyz]) {
-      minX = Math.min(minX, pt[0]);
-      maxX = Math.max(maxX, pt[0]);
-      minZ = Math.min(minZ, pt[2]);
-      maxZ = Math.max(maxZ, pt[2]);
+  for (const j of joints || []) {
+    const s = String(j.src_profile_id);
+    const d = String(j.dst_profile_id);
+    if (memberSet.has(s) && memberSet.has(d)) {
+      intraJointCount += 1;
+      if (s !== d) {
+        adj.get(s).add(d);
+        adj.get(d).add(s);
+      }
     }
   }
-  const spanAxis = (maxX - minX) >= (maxZ - minZ) ? 'X' : 'Z';
-  const axisIdx = spanAxis === 'X' ? 0 : 2;
 
+  const visited = new Set();
+  const components = [];
+  for (const pid of profileIds) {
+    if (visited.has(pid)) continue;
+    const comp = [];
+    const queue = [pid];
+    visited.add(pid);
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      comp.push(cur);
+      for (const nxt of adj.get(cur) || []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    components.push(comp);
+  }
+  components.sort((a, b) => b.length - a.length);
+  return { components, intraJointCount };
+}
+
+function evaluateAxisDecomposition(profiles, joints, spanAxis) {
+  const axisIdx = spanAxis === 'X' ? 0 : 2;
   const maxSec = profiles.reduce((m, p) => Math.max(m, Number(p.section_w || 0), Number(p.section_h || 0)), 30);
   const planeTol = Math.max(20, maxSec * 1.1);
 
@@ -193,49 +219,38 @@ function computeSoftDecomposition(profiles) {
     planeTol
   );
 
-  const subassemblies = [];
-  const profileGroupMap = new Map();
-  const groupRankMap = new Map();
-
   if (clusters.length === 0) {
-    // No vertical posts: treat as a single main frame group
-    const id = 'sub_main';
-    subassemblies.push({
-      id,
-      kind: 'subassembly',
-      name: '主框架总装',
-      plane_axis: spanAxis,
-      plane_coord_mm: 0,
-      profile_ids: profiles.map((p) => String(p.id)),
-    });
-    groupRankMap.set(id, 0);
-    for (const p of profiles) profileGroupMap.set(String(p.id), id);
-    return { spanAxis, subassemblies, profileGroupMap, groupRankMap };
+    const allIds = profiles.map((p) => String(p.id));
+    const { components, intraJointCount } = getConnectedComponents(allIds, joints);
+    return {
+      spanAxis,
+      valid: false,
+      subassemblies: [{
+        id: 'sub_main',
+        kind: 'subassembly',
+        name: '主框架总装',
+        plane_axis: spanAxis,
+        plane_coord_mm: 0,
+        profile_ids: allIds,
+      }],
+      profileGroupMap: new Map(allIds.map((pid) => [pid, 'sub_main'])),
+      groupRankMap: new Map([['sub_main', 0]]),
+      metrics: {
+        fragmentCount: 0,
+        disconnectedPlanes: components.length > 1 ? 1 : 0,
+        intraJointCoverage: intraJointCount / Math.max(1, (joints || []).length),
+        totalSubProfiles: allIds.length,
+        clusterCount: 0,
+      },
+    };
   }
 
-  clusters.forEach((c, idx) => {
-    let name = `中隔框 ${idx}`;
-    if (clusters.length === 1) name = '主立面框';
-    else if (idx === 0) name = '左立面框';
-    else if (idx === clusters.length - 1) name = '右立面框';
-    const id = `sub_${idx}`;
-    subassemblies.push({
-      id,
-      kind: 'subassembly',
-      name,
-      plane_axis: spanAxis,
-      plane_coord_mm: Math.round(c.center * 10) / 10,
-      profile_ids: [],
-    });
-    groupRankMap.set(id, idx);
-  });
-
+  const planeBuckets = clusters.map((c) => ({
+    coord: Math.round(c.center * 10) / 10,
+    profile_ids: [],
+  }));
   const mergeIds = [];
   const internalIds = [];
-  const mergeRank = clusters.length;
-  const internalRank = clusters.length + 1;
-  groupRankMap.set('merge_beams', mergeRank);
-  groupRankMap.set('internal_parts', internalRank);
 
   for (const p of profiles) {
     const pid = String(p.id);
@@ -251,30 +266,83 @@ function computeSoftDecomposition(profiles) {
       .sort((a, b) => a.d - b.d);
 
     if (sMatches.length && eMatches.length && sMatches[0].idx === eMatches[0].idx) {
-      const subIdx = sMatches[0].idx;
-      subassemblies[subIdx].profile_ids.push(pid);
-      profileGroupMap.set(pid, subassemblies[subIdx].id);
+      planeBuckets[sMatches[0].idx].profile_ids.push(pid);
     } else if (Math.abs(eCoord - sCoord) > planeTol) {
       mergeIds.push(pid);
-      profileGroupMap.set(pid, 'merge_beams');
     } else {
       internalIds.push(pid);
-      profileGroupMap.set(pid, 'internal_parts');
     }
   }
 
-  // Keep only non-empty subassemblies
-  const activeSubs = subassemblies.filter((s) => s.profile_ids.length > 0);
+  const activeSubs = [];
+  const profileGroupMap = new Map();
+  const groupRankMap = new Map();
+  let fragmentCount = 0;
+  let disconnectedPlanes = 0;
+  let totalIntraJoints = 0;
+  let totalSubProfiles = 0;
+  let rankCounter = 0;
+
+  planeBuckets.forEach((bucket, idx) => {
+    if (bucket.profile_ids.length === 0) return;
+    const { components, intraJointCount } = getConnectedComponents(bucket.profile_ids, joints);
+    if (components.length > 1) disconnectedPlanes += 1;
+
+    let baseName = `中隔框 ${idx}`;
+    if (clusters.length === 1) baseName = '主立面框';
+    else if (spanAxis === 'X') {
+      if (idx === 0) baseName = '左立面框';
+      else if (idx === clusters.length - 1) baseName = '右立面框';
+    } else {
+      if (idx === 0) baseName = '后立面框';
+      else if (idx === clusters.length - 1) baseName = '前立面框';
+    }
+
+    // Hard floor: ONLY connected components with >= 3 profiles become subassemblies
+    const validComps = components.filter((c) => c.length >= 3);
+    const fragComps = components.filter((c) => c.length < 3);
+
+    for (const fc of fragComps) {
+      fragmentCount += fc.length;
+      for (const pid of fc) internalIds.push(pid);
+    }
+
+    if (validComps.length > 0) {
+      totalIntraJoints += intraJointCount;
+      validComps.forEach((vc, cIdx) => {
+        const suffix = validComps.length > 1 ? ` ${String.fromCharCode(65 + cIdx)}` : '';
+        const id = `sub_${spanAxis.toLowerCase()}_${idx}${validComps.length > 1 ? `_${cIdx}` : ''}`;
+        activeSubs.push({
+          id,
+          kind: 'subassembly',
+          name: `${baseName}${suffix}`,
+          plane_axis: spanAxis,
+          plane_coord_mm: bucket.coord,
+          profile_ids: vc,
+        });
+        groupRankMap.set(id, rankCounter++);
+        for (const pid of vc) {
+          profileGroupMap.set(pid, id);
+          totalSubProfiles += 1;
+        }
+      });
+    }
+  });
+
   if (mergeIds.length > 0) {
+    const mergeName = spanAxis === 'Z' ? '深度横档合拢' : '跨框横梁合拢';
     activeSubs.push({
       id: 'merge_beams',
       kind: 'merge',
-      name: '跨框横梁合拢',
+      name: mergeName,
       plane_axis: spanAxis,
       plane_coord_mm: null,
       profile_ids: mergeIds,
     });
+    groupRankMap.set('merge_beams', rankCounter++);
+    for (const pid of mergeIds) profileGroupMap.set(pid, 'merge_beams');
   }
+
   if (internalIds.length > 0) {
     activeSubs.push({
       id: 'internal_parts',
@@ -284,9 +352,62 @@ function computeSoftDecomposition(profiles) {
       plane_coord_mm: null,
       profile_ids: internalIds,
     });
+    groupRankMap.set('internal_parts', rankCounter++);
+    for (const pid of internalIds) profileGroupMap.set(pid, 'internal_parts');
   }
 
-  return { spanAxis, subassemblies: activeSubs, profileGroupMap, groupRankMap };
+  return {
+    spanAxis,
+    valid: activeSubs.some((s) => s.kind === 'subassembly'),
+    subassemblies: activeSubs,
+    profileGroupMap,
+    groupRankMap,
+    metrics: {
+      fragmentCount,
+      disconnectedPlanes,
+      intraJointCoverage: totalIntraJoints / Math.max(1, (joints || []).length),
+      totalSubProfiles,
+      clusterCount: clusters.length,
+    },
+  };
+}
+
+function computeSoftDecomposition(profiles, joints = []) {
+  if (!profiles.length) {
+    return { spanAxis: 'X', subassemblies: [], profileGroupMap: new Map(), groupRankMap: new Map(), axisMetrics: null };
+  }
+
+  const candX = evaluateAxisDecomposition(profiles, joints, 'X');
+  const candZ = evaluateAxisDecomposition(profiles, joints, 'Z');
+
+  // Choose axis with highest physical connectivity; tie-break in favor of X (Left-Mid-Right)
+  let chosen = candX;
+  if (candZ.valid && !candX.valid) {
+    chosen = candZ;
+  } else if (candZ.valid && candX.valid) {
+    const mx = candX.metrics;
+    const mz = candZ.metrics;
+    if (mz.fragmentCount !== mx.fragmentCount) {
+      chosen = mz.fragmentCount < mx.fragmentCount ? candZ : candX;
+    } else if (mz.disconnectedPlanes !== mx.disconnectedPlanes) {
+      chosen = mz.disconnectedPlanes < mx.disconnectedPlanes ? candZ : candX;
+    } else if (Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.08) {
+      chosen = mz.intraJointCoverage > mx.intraJointCoverage ? candZ : candX;
+    } else if (mz.totalSubProfiles > mx.totalSubProfiles && Math.abs(mz.intraJointCoverage - mx.intraJointCoverage) > 0.02) {
+      chosen = candZ;
+    } else {
+      // Tie-breaker: prefer Left-Mid-Right (X axis)
+      chosen = candX;
+    }
+  }
+
+  return {
+    spanAxis: chosen.spanAxis,
+    subassemblies: chosen.subassemblies,
+    profileGroupMap: chosen.profileGroupMap,
+    groupRankMap: chosen.groupRankMap,
+    axisMetrics: { X: candX.metrics, Z: candZ.metrics },
+  };
 }
 
 /**
@@ -433,8 +554,8 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   const stepTitleOverrides = overrides.step_titles && typeof overrides.step_titles === 'object' ? overrides.step_titles : {};
   const profileStepOverrides = overrides.profile_step_map && typeof overrides.profile_step_map === 'object' ? overrides.profile_step_map : {};
 
-  // 1. Soft decomposition (Left -> Mid -> Right -> Merge -> Internal)
-  const { spanAxis, subassemblies, profileGroupMap, groupRankMap } = computeSoftDecomposition(profiles);
+  // 1. Soft decomposition (dual-axis connectivity scoring + Left-Mid-Right tie-breaker)
+  const { spanAxis, subassemblies, profileGroupMap, groupRankMap } = computeSoftDecomposition(profiles, joints);
 
   // 2. Build Hard-Constraint DAG
   const dagNodes = [];
