@@ -219,7 +219,7 @@ scene.add(dirLight2);
 
 // Clean subtle horizontal ground cross-axes (no cluttered grid mesh)
 const groundAxesGroup = new THREE.Group();
-const refAxisLen = 1400;
+const refAxisLen = 3800;
 const xAxisLine = new THREE.Line(
   new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(-refAxisLen, 0, 0),
@@ -4898,11 +4898,23 @@ function exportExplodedPng() {
   renderer.getSize(prevSize);
   const prevPixelRatio = renderer.getPixelRatio();
   const prevAspect = camera.aspect;
+  const prevPos = camera.position.clone();
+  const prevTgt = controls.target.clone();
   const prevBg = scene.background;
   const prevGridVis = groundAxesGroup.visible;
   const prevJointsVis = jointsGroup.visible;
   const prevAnnVis = annotationsGroup.visible;
   const prevMarkerVis = markerGroup.visible;
+
+  // Auto-fit temporary camera to full current exploded bounds along user's view direction
+  const curOffsets = computeExplodedOffsets(
+    assemblyPlan,
+    currentPayload.model,
+    currentPayload.joints || [],
+    annotations,
+    previewExplodeFactor
+  );
+  const fitCam = computeAntiClipExplodeCamera(curOffsets, targetW / targetH);
 
   let dataUrl = '';
   try {
@@ -4914,7 +4926,10 @@ function exportExplodedPng() {
     renderer.setPixelRatio(1);
     renderer.setSize(targetW, targetH, false);
     camera.aspect = targetW / targetH;
+    camera.position.copy(fitCam.position);
+    controls.target.copy(fitCam.target);
     camera.updateProjectionMatrix();
+    controls.update();
     renderer.render(scene, camera);
     dataUrl = renderer.domElement.toDataURL('image/png');
   } catch (err) {
@@ -4924,7 +4939,10 @@ function exportExplodedPng() {
     renderer.setPixelRatio(prevPixelRatio);
     renderer.setSize(prevSize.x, prevSize.y, false);
     camera.aspect = prevAspect;
+    camera.position.copy(prevPos);
+    controls.target.copy(prevTgt);
     camera.updateProjectionMatrix();
+    controls.update();
     scene.background = prevBg;
     groundAxesGroup.visible = prevGridVis;
     jointsGroup.visible = prevJointsVis;
@@ -5835,12 +5853,14 @@ function enterPreviewMode() {
     jointsVis: jointsGroup.visible,
     annVis: annotationsGroup.visible,
     markerVis: markerGroup.visible,
+    groundVis: groundAxesGroup.visible,
     xray: xrayEnabled,
   };
   xrayEnabled = false;
   jointsGroup.visible = false;
   annotationsGroup.visible = true;
   markerGroup.visible = false;
+  groundAxesGroup.visible = false;
   selectedProfileId = null;
   selectedJointIds.clear();
   recomputeAssemblyPlan(false);
@@ -5884,6 +5904,7 @@ function exitPreviewMode() {
     jointsGroup.visible = previewSavedState.jointsVis;
     annotationsGroup.visible = previewSavedState.annVis;
     markerGroup.visible = previewSavedState.markerVis;
+    groundAxesGroup.visible = previewSavedState.groundVis;
     xrayEnabled = previewSavedState.xray;
     previewSavedState = null;
   }

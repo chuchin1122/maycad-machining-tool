@@ -962,15 +962,18 @@ export function computeExplodedOffsets(plan, model, joints = [], annotations = {
     }
   }
 
-  // Uniform minimal up-axis lift if any profile dips below floor level
-  let minUp = 0;
+  // Center-symmetric explode along upAxis: middle stays stationary,
+  // upper subassemblies expand upward and lower subassemblies expand downward.
+  let minUp = Infinity;
+  let maxUp = -Infinity;
   for (const v of result.values()) {
     if (v[upIdx] < minUp) minUp = v[upIdx];
+    if (v[upIdx] > maxUp) maxUp = v[upIdx];
   }
-  if (minUp < 0) {
-    const lift = -minUp;
+  if (Number.isFinite(minUp) && Number.isFinite(maxUp) && (minUp !== 0 || maxUp !== 0)) {
+    const midUp = (minUp + maxUp) * 0.5;
     for (const [k, v] of result.entries()) {
-      v[upIdx] = round2(v[upIdx] + lift);
+      v[upIdx] = round2(v[upIdx] - midUp);
       result.set(k, v);
     }
   }
