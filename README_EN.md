@@ -1,4 +1,4 @@
-# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.0.0)
+# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.1.0)
 
 [简体中文](./README.md)
 
@@ -12,7 +12,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 
 ---
 
-## Key Features (v2.0.0)
+## Key Features (v2.1.0)
 
 - **Multi-Series Parsing & Physics Guards**
   - Supports `2020 / 2040 / 3030 / 3060 / 4040 / 4080` extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
@@ -40,8 +40,9 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
   - Accessible directly from the topbar and mobile menu (`说明书库`, opens in a new tab without disturbing the active 3D scene).
   - Dual-mode page (searchable/filterable catalog + video detail view with scrollable capsule switcher), preloaded with 4 compact MP4 guides (`A / B / C1 / C2`, ~216 KB total, loaded on demand rather than precached in the Service Worker), plus one-click public URL sharing.
   - Add future accessories (brackets, hinges, casters, etc.) simply by placing an `.mp4` in `frontend/assets/guides/` and adding one entry to `frontend/core/guide_catalog.js`.
-- **Customer Assembly Dimension Diagram**
-  - Clean white-background frame view with free orbiting, **`Length / Index`** modes, `cm / mm` units, `XS / S / M / L` badge sizes, preview modal, copy image, PNG download, and landscape Print/PDF.
+- **Customer Assembly Dimension Diagram (incl. Outer / Inner Bounds Mode)**
+  - Clean white-background frame view with free orbiting, **`Length / Index / Outer & Inner Bounds`** modes, `cm / mm` units, `XS / S / M / L` badge sizes, preview modal, copy image, PNG download, and landscape Print/PDF.
+  - **Outer / Inner Bounds Mode (`内外尺寸`)**: Displays **overall outer bounds** (deep-blue CAD extension lines & arrowheads attached dynamically to visible outer silhouette edges) and **real interior clear openings** (emerald face-to-face clearances subtracting actual `2020/3030/3060/4040/4080` cross-sections, cleanly deduplicated across multi-bay/multi-tier racks), with independent **`Outer / Inner`** toggles and wrapped PNG legend export.
 - **Local-First Caching**
   - Open (`打开工程 (.mctool)` / `打开文件`) or drag-and-drop `.mctool` / `.scene` files onto the viewport. `localStorage` caches the 10 most recent files with automatic raw-source restoration and zero-loss source re-attach fallback if an older cache lacks raw `.scene` text.
 
@@ -106,7 +107,7 @@ maycad-machining-tool/
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # Main app entry (v2.0.0, local importmap)
+    ├── index.html             # Main app entry (v2.1.0, local importmap)
     ├── guide.html             # Extensible installation guide library
     ├── style.css              # UI, mobile bottom sheets & @media print styles
     ├── manifest.json          # PWA manifest
@@ -122,6 +123,7 @@ maycad-machining-tool/
     │   ├── joint_detector.js  # Pure geometric joint detection & slot splitting
     │   ├── compiler.js        # 4-face mapping, SO(3) rigid grouping & distances
     │   ├── assembly_engine.js # Physics DAG, 30/20·40 nut rule & subassemblies
+    │   ├── dimension_bounds.js# Pure outer bounds & inner clear-opening calculator
     │   ├── project_bundle.js  # .mctool container, BOM/EOL lossless & sync
     │   ├── guide_catalog.js   # Single source of truth for guide library
     │   ├── qrcode_svg.js      # Offline pure-vector QR Code SVG encoder (ECC M)
