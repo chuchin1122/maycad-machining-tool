@@ -1,4 +1,4 @@
-# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.1.0)
+# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.2.0)
 
 [简体中文](./README.md)
 
@@ -12,7 +12,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 
 ---
 
-## Key Features (v2.1.0)
+## Key Features (v2.2.0)
 
 - **Multi-Series Parsing & Physics Guards**
   - Supports `2020 / 2040 / 3030 / 3060 / 4040 / 4080` extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
@@ -40,6 +40,13 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
   - Accessible directly from the topbar and mobile menu (`说明书库`, opens in a new tab without disturbing the active 3D scene).
   - Dual-mode page (searchable/filterable catalog + video detail view with scrollable capsule switcher), preloaded with 4 compact MP4 guides (`A / B / C1 / C2`, ~216 KB total, loaded on demand rather than precached in the Service Worker), plus one-click public URL sharing.
   - Add future accessories (brackets, hinges, casters, etc.) simply by placing an `.mp4` in `frontend/assets/guides/` and adding one entry to `frontend/core/guide_catalog.js`.
+- **3D Step Fly-In Animation, Connector Callouts & Video Export**
+  - Inside **Assembly Preview → Step-by-Step (`分步组装`)**, parts animate strictly along physical screw/connector axes (clamping rails push inward on standalone frames, three-tier vertical drop on sandwich merges, pure horizontal close on side end-caps) with **`0.5x / 1x / 2x`** speed and **`Auto-Follow / Fixed`** camera modes.
+  - Once landed, color-matched **`A / B / C1 / C2`** leader callouts (matching the assembly manual with 2D anti-overlap layout) and a compact per-step process legend fade in smoothly.
+  - One-click client-side `MediaRecorder` export to **`1280×720`** video (`.mp4` preferred with automatic `.webm` fallback), strictly free of customer names, dates, or hardware counts.
+- **Hierarchical Symmetric Exploded View & PNG / GIF Export**
+  - Clean **`Step-by-Step / Exploded (`分步组装 / 整架爆炸`)`** mode toggle with a **`0% ~ 100%`** two-stage center-symmetric explode (`0% ~ 60%` rigid subassembly layering with side frames kept vertically centered; `60% ~ 100%` subtle internal single-bar separation).
+  - Auto-framed anti-clipping **`_爆炸图.png`** export and zero-dependency pure-JS GIF89a looping **`_爆炸动画.gif`** export.
 - **Customer Assembly Dimension Diagram (incl. Outer / Inner Bounds Mode)**
   - Clean white-background frame view with free orbiting, **`Length / Index / Outer & Inner Bounds`** modes, `cm / mm` units, `XS / S / M / L` badge sizes, preview modal, copy image, PNG download, and landscape Print/PDF.
   - **Outer / Inner Bounds Mode (`内外尺寸`)**: Displays **overall outer bounds** (deep-blue CAD extension lines & arrowheads attached dynamically to visible outer silhouette edges) and **real interior clear openings** (emerald face-to-face clearances subtracting actual `2020/3030/3060/4040/4080` cross-sections, cleanly deduplicated across multi-bay/multi-tier racks), with independent **`Outer / Inner`** toggles and wrapped PNG legend export.
@@ -52,7 +59,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 
 - **Phase 1 (Completed)**: Physical DAG assembly engine & 3D step-by-step preview.
 - **Phase 2 (Completed, v2.0.0)**: Standalone subassembly manual, real video guides & extensible guide library, 4-face machining diagrams, single-file `.mctool` format & modified-scene sync.
-- **Phase 3 (Planned / On Hold)**: 3D exploded fly-in animation & GIF/video export.
+- **Phase 3 (Completed, v2.2.0)**: Screw-axis 3D fly-in animation, `A/B/C1/C2` connector callouts, native `1280×720` video export, center-symmetric two-stage exploded view, and auto-framed PNG / zero-dependency GIF89a export.
 
 ---
 
@@ -107,7 +114,7 @@ maycad-machining-tool/
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # Main app entry (v2.1.0, local importmap)
+    ├── index.html             # Main app entry (v2.2.0, local importmap)
     ├── guide.html             # Extensible installation guide library
     ├── style.css              # UI, mobile bottom sheets & @media print styles
     ├── manifest.json          # PWA manifest
@@ -123,6 +130,8 @@ maycad-machining-tool/
     │   ├── joint_detector.js  # Pure geometric joint detection & slot splitting
     │   ├── compiler.js        # 4-face mapping, SO(3) rigid grouping & distances
     │   ├── assembly_engine.js # Physics DAG, 30/20·40 nut rule & subassemblies
+    │   ├── assembly_animator.js# Screw-axis fly-in, symmetric explode & 2D callout layout
+    │   ├── gif_encoder.js     # Zero-dependency 256-color GIF89a encoder
     │   ├── dimension_bounds.js# Pure outer bounds & inner clear-opening calculator
     │   ├── project_bundle.js  # .mctool container, BOM/EOL lossless & sync
     │   ├── guide_catalog.js   # Single source of truth for guide library

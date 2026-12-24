@@ -2940,9 +2940,9 @@ function applyLoadedModel(payload, filename = '') {
   orderMeta = { ...defaultOrderMeta(), profile_finish: inferDefaultFinish(payload.model) };
   derivedOverrides = {};
   spareOverrides = {};
-  assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
-  assemblyPlan = null;
+  assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
   if (previewMode) exitPreviewMode();
+  assemblyPlan = null;
   customItems = buildSeriesDefaultExtras(inferPrimarySeries(payload.model), orderMeta.profile_finish);
   lastFrameSnapshotUrl = '';
   lastSheetPages = [];
@@ -3803,6 +3803,7 @@ function renderAssemblyOverlay() {
 
 function enterAssemblyMode() {
   if (!currentPayload || assemblyMode) return;
+  if (previewMode) exitPreviewMode();
   assemblyMode = true;
   asmSavedState = {
     bg: scene.background,
@@ -4891,7 +4892,7 @@ function exportExplodedPng() {
   if (!currentPayload || !previewMode || previewAnimMode === 'recording') return;
   const viewW = Math.max(1, viewportEl.clientWidth);
   const viewH = Math.max(1, viewportEl.clientHeight);
-  const targetW = Math.max(1280, Math.round(viewW * 1.5));
+  const targetW = Math.min(2560, Math.max(1280, Math.round(viewW * 1.5)));
   const targetH = Math.round(targetW * (viewH / viewW));
 
   const prevSize = new THREE.Vector2();
@@ -5052,6 +5053,7 @@ async function exportExplodedGif() {
     btnExportExplodedGif.textContent = '生成 GIF 0%';
   }
 
+  const startPayload = currentPayload;
   const savedFactor = previewExplodeFactor;
   const savedCamPos = camera.position.clone();
   const savedTarget = controls.target.clone();
@@ -5081,7 +5083,7 @@ async function exportExplodedGif() {
   try {
     // Capture each frame cleanly with synchronous try/finally viewport restore (zero flicker/distortion)
     for (let i = 0; i < schedule.length; i++) {
-      if (previewGifCancelRequested) break;
+      if (previewGifCancelRequested || currentPayload !== startPayload) break;
       const item = schedule[i];
       const offsets = computeExplodedOffsets(
         assemblyPlan,
@@ -5158,8 +5160,8 @@ async function exportExplodedGif() {
       }
     }
 
-    if (previewGifCancelRequested) {
-      showToast('已取消生成爆炸 GIF');
+    if (previewGifCancelRequested || currentPayload !== startPayload) {
+      if (currentPayload === startPayload) showToast('已取消生成爆炸 GIF');
       return;
     }
 
@@ -5182,25 +5184,28 @@ async function exportExplodedGif() {
       btnExportExplodedGif.classList.remove('recording');
       btnExportExplodedGif.textContent = '导出 GIF';
     }
-    camera.position.copy(savedCamPos);
-    controls.target.copy(savedTarget);
-    camera.updateProjectionMatrix();
-    controls.update();
-    if (previewMode) {
-      previewExplodeFactor = savedFactor;
-      const restoreOff = computeExplodedOffsets(
-        assemblyPlan,
-        currentPayload.model,
-        currentPayload.joints || [],
-        annotations,
-        savedFactor
-      );
-      for (const m of profileMeshes) {
-        const off = restoreOff.get(String(m.userData.id)) || [0, 0, 0];
-        applyMeshFlyOffset(m, off[0], off[1], off[2]);
+    const isSameModel = currentPayload === startPayload;
+    if (isSameModel) {
+      camera.position.copy(savedCamPos);
+      controls.target.copy(savedTarget);
+      camera.updateProjectionMatrix();
+      controls.update();
+      if (previewMode) {
+        previewExplodeFactor = savedFactor;
+        const restoreOff = computeExplodedOffsets(
+          assemblyPlan,
+          currentPayload.model,
+          currentPayload.joints || [],
+          annotations,
+          savedFactor
+        );
+        for (const m of profileMeshes) {
+          const off = restoreOff.get(String(m.userData.id)) || [0, 0, 0];
+          applyMeshFlyOffset(m, off[0], off[1], off[2]);
+        }
+        updateProfileMaterials();
+        renderer.render(scene, camera);
       }
-      updateProfileMaterials();
-      renderer.render(scene, camera);
     }
     syncExplodeControlsUi();
   }
@@ -5614,6 +5619,8 @@ function cleanupVideoRecordingState() {
   if (btnStepReplay) btnStepReplay.disabled = false;
   if (btnStepPrev) btnStepPrev.disabled = previewStepIdx <= 0;
   if (btnStepNext) btnStepNext.disabled = !assemblyPlan || previewStepIdx >= assemblyPlan.steps.length - 1;
+  if (previewStepSliderEl) previewStepSliderEl.disabled = false;
+  if (chkUpcomingWireframeEl) chkUpcomingWireframeEl.disabled = false;
   syncExplodeControlsUi();
   if (previewMode) {
     previewCalloutAlpha = 1;
@@ -5749,6 +5756,8 @@ function startVideoRecording() {
   if (btnStepReplay) btnStepReplay.disabled = true;
   if (btnStepPrev) btnStepPrev.disabled = true;
   if (btnStepNext) btnStepNext.disabled = true;
+  if (previewStepSliderEl) previewStepSliderEl.disabled = true;
+  if (chkUpcomingWireframeEl) chkUpcomingWireframeEl.disabled = true;
   syncExplodeControlsUi();
 
   enterStepForAnim(0, performance.now(), { instantCamera: true });
@@ -5885,6 +5894,7 @@ function enterPreviewMode() {
 
 function exitPreviewMode() {
   if (!previewMode) return;
+  if (previewGifExporting) previewGifCancelRequested = true;
   stopPreviewPlayback();
   previewSubMode = 'steps';
   resetExplodeFactor({ restoreVisuals: false });
