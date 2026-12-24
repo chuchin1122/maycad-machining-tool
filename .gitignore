@@ -17,3 +17,13 @@ tmp/
 !frontend/samples/sample-4040-4080-mix.scene
 *.project.json
 *.xlsx
+
+# Credentials & local agent config (never commit keys)
+.env
+.env.*
+!.env.example
+.agents/mcp_config.json
+
+# Stitch skill outputs (extracted HTML / snapshots)
+.stitch/
+.agents/
