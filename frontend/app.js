@@ -35,7 +35,6 @@ import {
   extractRawSceneFromCacheEntry,
   migrateProjectOnSceneUpdate,
 } from './core/project_bundle.js';
-import { exportExcelWorkbook } from './core/excel_exporter.js';
 
 // DOM elements
 const viewportEl = document.getElementById('viewport');
@@ -93,7 +92,6 @@ const sheetPreviewHostEl = document.getElementById('sheetPreviewHost');
 const btnCloseSheet = document.getElementById('btnCloseSheet');
 const btnToggleSheetUnit = document.getElementById('btnToggleSheetUnit');
 const btnExportPng = document.getElementById('btnExportPng');
-const btnExportExcel = document.getElementById('btnExportExcel');
 const btnPrintSheet = document.getElementById('btnPrintSheet');
 const printMountEl = document.getElementById('printMount');
 const btnAssemblyMode = document.getElementById('btnAssemblyMode');
@@ -877,15 +875,15 @@ function buildRealisticScrew(joint, dstProfile, colorHex, isHighlighted, variant
 
   if (variant === 'long') {
     totalLen = 84;
-    // Cup head (圆柱头): r=18, h=16 (y: 0..16)
-    const headGeom = new THREE.CylinderGeometry(18, 18, 16, 24);
+    // Cup head (圆柱头): r=15.3 (18*0.85), h=24 (16*1.5), inner face flush with shaft at y=16 (y: -8..16)
+    const headGeom = new THREE.CylinderGeometry(15.3, 15.3, 24, 24);
     const head = bind(new THREE.Mesh(headGeom, bodyMat));
-    head.position.y = 8;
+    head.position.y = 4;
     head.add(new THREE.LineSegments(new THREE.EdgesGeometry(headGeom, 25), edgeMat));
 
-    // Inner hex recess protruding 0.8mm past y=0 to avoid z-fighting
-    const hex = new THREE.Mesh(new THREE.CylinderGeometry(9.5, 9.5, 2, 6), hexMat);
-    hex.position.y = 0.2;
+    // Inner hex recess scaled by 0.85 (r=8.075) and shifted out to new end face (y=-8, protruding 0.8mm)
+    const hex = new THREE.Mesh(new THREE.CylinderGeometry(8.075, 8.075, 2, 6), hexMat);
+    hex.position.y = -7.8;
     group.add(hex);
 
     // Long threaded shaft: r=10, len=64 (y: 16..80)
@@ -919,22 +917,32 @@ function buildRealisticScrew(joint, dstProfile, colorHex, isHighlighted, variant
     hex.position.y = 0.3;
     group.add(hex);
 
-    // Elastic fastener clip right under the button head base
+    // Elastic fastener clip anchored flush at button head base (y=13), uniformly scaled 1.5x
     const clipMat = new THREE.MeshStandardMaterial({
       color: isHighlighted ? 0xfbbf24 : 0x475569,
       metalness: 0.5,
       roughness: 0.4,
     });
+    const clipGroup = new THREE.Group();
+    clipGroup.position.y = 13;
+    clipGroup.scale.setScalar(1.5);
+    group.add(clipGroup);
+    const bindClip = (mesh) => {
+      mesh.userData = { kind: 'joint', id: joint.joint_id, data: joint };
+      clipGroup.add(mesh);
+      pickables.push(mesh);
+      return mesh;
+    };
     const plateGeom = new THREE.BoxGeometry(28, 3.5, 18);
-    const plate = bind(new THREE.Mesh(plateGeom, clipMat));
-    plate.position.y = 14.75;
+    const plate = bindClip(new THREE.Mesh(plateGeom, clipMat));
+    plate.position.y = 1.75;
     plate.add(new THREE.LineSegments(new THREE.EdgesGeometry(plateGeom), edgeMat));
 
     // Bent side tabs echoing the elastic fastener ears
     const tabGeom = new THREE.BoxGeometry(3.2, 8.5, 14);
     for (const sx of [-1, 1]) {
-      const tab = bind(new THREE.Mesh(tabGeom, clipMat));
-      tab.position.set(sx * 13.4, 19.6, 0);
+      const tab = bindClip(new THREE.Mesh(tabGeom, clipMat));
+      tab.position.set(sx * 13.4, 6.6, 0);
       tab.rotation.z = sx * -0.14;
     }
 
@@ -958,11 +966,12 @@ function buildRealisticScrew(joint, dstProfile, colorHex, isHighlighted, variant
   }
 
   // Transparent cylinder collider covering the entire screw assembly
+  const headOut = variant === 'long' ? 8 : 0;
   const hitCyl = new THREE.Mesh(
-    new THREE.CylinderGeometry(26, 26, totalLen + 12, 10),
+    new THREE.CylinderGeometry(26, 26, totalLen + 12 + headOut, 10),
     new THREE.MeshBasicMaterial({ visible: false })
   );
-  hitCyl.position.y = totalLen / 2;
+  hitCyl.position.y = (totalLen - headOut) / 2;
   hitCyl.userData = { kind: 'joint', id: joint.joint_id, data: joint };
   group.add(hitCyl);
   pickables.unshift(hitCyl);
@@ -2551,11 +2560,6 @@ btnExportPng.addEventListener('click', async () => {
       await exportSvgStringToPng(lastSheetPages[i], `${base}_开料加工单_P${i + 1}.png`, 2.5);
     }
   }
-});
-btnExportExcel.addEventListener('click', () => {
-  if (!currentPayload || !compileResult) return;
-  const base = currentPayload.summary.source_file.replace(/\.scene$/i, '');
-  exportExcelWorkbook(compileResult, currentPayload.summary.bounds_mm, base);
 });
 
 const RECENT_FILES_KEY = 'maycad_recent_files_v1';
@@ -6221,14 +6225,17 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
         m.material.transparent = false;
         m.material.opacity = 1.0;
         m.material.depthWrite = true;
-        m.material.color.setHex(isCur ? 0x2563eb : 0xcbd5e1);
+        // High-contrast B&W print palette synced 1:1 with manual_renderer.js legend:
+        // - New parts: deep navy solid (#1e3a8a) + near-black edge (#0f172a)
+        // - Existing frame: faint light gray (#eef2f6) + muted gray edge (#94a3b8)
+        m.material.color.setHex(isCur ? 0x1e3a8a : 0xeef2f6);
         m.children.forEach((ch) => {
           if (ch.userData?.isSlotStrips) {
             ch.visible = false; // Crisp clean IKEA-style flat shading
           } else if (ch.material) {
             ch.visible = true;
-            ch.material.color.setHex(isCur ? 0x1e3a8a : 0x475569);
-            ch.material.opacity = 1.0;
+            ch.material.color.setHex(isCur ? 0x0f172a : 0x94a3b8);
+            ch.material.opacity = isCur ? 1.0 : 0.65;
           }
         });
         const p = m.userData.data;
@@ -6335,6 +6342,19 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
 
 function renderManualPreview() {
   if (!currentPayload || !compileResult) return;
+  // Exit preview / assembly modes first so the manual cover snapshot captures the complete intact frame
+  let exitedMode = false;
+  if (previewMode) {
+    exitPreviewMode();
+    exitedMode = true;
+  }
+  if (assemblyMode) {
+    exitAssemblyMode();
+    exitedMode = true;
+  }
+  if (exitedMode) {
+    renderer.render(scene, camera);
+  }
   recomputeAssemblyPlan(true);
   const partIndex = buildUnifiedPartIndex(
     currentPayload.model,

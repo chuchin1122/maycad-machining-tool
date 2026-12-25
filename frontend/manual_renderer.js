@@ -23,7 +23,7 @@ function esc(str) {
     .replace(/"/g, '&quot;');
 }
 
-function renderPartBadgeSvg(cx, cy, num, r = 9.5, strokeColor = '#2563eb', fillColor = '#ffffff', textColor = '#1e3a8a') {
+function renderPartBadgeSvg(cx, cy, num, r = 9.5, strokeColor = '#1e3a8a', fillColor = '#ffffff', textColor = '#0f172a') {
   return (
     `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${fillColor}" stroke="${strokeColor}" stroke-width="1.6"/>` +
     `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" ` +
@@ -54,6 +54,96 @@ function renderProcessBadgeSvg(cx, cy, code, opts = {}) {
     `font-size="${fontSize}" font-weight="800" fill="${meta.textColor}">${esc(meta.code)}</text>` +
     `</g>`
   );
+}
+
+/**
+ * Sanitize internal constraint_notes for customer-facing assembly manual:
+ * - Strip internal joint IDs (J_xx_...) and profile IDs (#12)
+ * - Keep actionable instructions and process codes (A / B / C1 / C2)
+ * - Deduplicate identical sanitized strings
+ */
+function sanitizeConstraintNoteForCustomer(raw, partIndex = null) {
+  let s = String(raw ?? '').trim();
+  if (!s) return '';
+
+  const fmtPart = (pid) => {
+    const info = partIndex?.byProfileId?.get(String(pid));
+    return info ? `件号${info.part_no}` : '相邻型材';
+  };
+
+  // Rule 1: same-cavity orthogonal interference
+  if (s.includes('同腔体正交穿插')) {
+    return '正交穿插：请先装短螺丝(B)，再装长螺丝(A)';
+  }
+  // Rule 3: whistle preload nut slot blocked
+  if (s.includes('预埋螺母槽口封死')) {
+    const sysMatch = s.match(/（(\d+系[^）]*)）/);
+    const sysTxt = sysMatch ? `（${sysMatch[1]}）` : '';
+    return `槽口预埋${sysTxt}：两端封堵前需先装入预埋螺母(C)`;
+  }
+  // Rule 2b: whistle top-screw wrench clearance
+  if (s.includes('口哨顶丝扳手通道遮挡')) {
+    const m = s.match(/型材\s*#(\w+)/);
+    const tgt = m ? fmtPart(m[1]) : '后续型材';
+    return `扳手通道：先锁紧口哨顶丝(C)，再装${tgt}`;
+  }
+  // Rule 2a: regular screw wrench clearance
+  if (s.includes('扳手通道遮挡')) {
+    const m = s.match(/型材\s*#(\w+)/);
+    const tgt = m ? fmtPart(m[1]) : '后续型材';
+    return `扳手通道：先锁紧本步螺丝，再装${tgt}`;
+  }
+  // Rule 2c: whistle slide-in obstruction
+  if (s.includes('挡住口哨连接件')) {
+    const m = s.match(/型材\s*#(\w+)/);
+    const tgt = m ? fmtPart(m[1]) : '相邻型材';
+    return `${tgt}会挡住口哨连接件(C)沿槽滑入`;
+  }
+
+  // Fallback scrub: remove any internal J_xx_... IDs, empty parens, and raw #pid
+  s = s
+    .replace(/[（(]\s*J_\d+_[A-Za-z0-9_]+\s*[)）]/g, '')
+    .replace(/\bJ_\d+_[A-Za-z0-9_]+\b/g, '本处')
+    .replace(/型材\s*#(\d+)/g, (_, pid) => fmtPart(pid))
+    .replace(/#\d+/g, '')
+    .replace(/[（(]\s*[)）]/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return s;
+}
+
+function getSanitizedStepNotes(step, partIndex = null) {
+  const rawList = Array.isArray(step?.constraint_notes) ? step.constraint_notes : [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawList) {
+    const clean = sanitizeConstraintNoteForCustomer(raw, partIndex);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+function wrapTextByWidth(text, maxUnits = 15.5) {
+  const noLineStart = /^[，。；：、）】》),.;:!?！？]/;
+  const lines = [];
+  let cur = '';
+  let units = 0;
+  for (const ch of String(text || '')) {
+    const u = ch.charCodeAt(0) > 127 ? 1.0 : 0.56;
+    if (units + u > maxUnits && cur && !noLineStart.test(ch)) {
+      lines.push(cur);
+      cur = ch;
+      units = u;
+    } else {
+      cur += ch;
+      units += u;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines;
 }
 
 /**
@@ -368,8 +458,8 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     // Leader lines underneath badges
     for (const c of placed) {
       if (c.kind === 'part') {
-        s += `<line x1="${c.ax.toFixed(1)}" y1="${c.ay.toFixed(1)}" x2="${c.x.toFixed(1)}" y2="${c.y.toFixed(1)}" stroke="#2563eb" stroke-width="1.15" opacity="0.85"/>`;
-        s += `<circle cx="${c.ax.toFixed(1)}" cy="${c.ay.toFixed(1)}" r="2.5" fill="#2563eb"/>`;
+        s += `<line x1="${c.ax.toFixed(1)}" y1="${c.ay.toFixed(1)}" x2="${c.x.toFixed(1)}" y2="${c.y.toFixed(1)}" stroke="#1e3a8a" stroke-width="1.2" opacity="0.9"/>`;
+        s += `<circle cx="${c.ax.toFixed(1)}" cy="${c.ay.toFixed(1)}" r="2.5" fill="#1e3a8a"/>`;
       } else {
         const meta = GUIDE_PROCESS_META[c.code] || GUIDE_PROCESS_META.A;
         s += `<line x1="${c.ax.toFixed(1)}" y1="${c.ay.toFixed(1)}" x2="${c.x.toFixed(1)}" y2="${c.y.toFixed(1)}" stroke="${meta.border}" stroke-width="1.2" stroke-dasharray="3.5 2.5" opacity="0.9"/>`;
@@ -379,7 +469,7 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     // Badges on top
     for (const c of placed) {
       if (c.kind === 'part') {
-        s += renderPartBadgeSvg(c.x, c.y, c.part_no, 9.5, '#2563eb', '#ffffff', '#1e3a8a');
+        s += renderPartBadgeSvg(c.x, c.y, c.part_no, 9.5, '#1e3a8a', '#ffffff', '#0f172a');
       } else {
         s += renderProcessBadgeSvg(c.x, c.y, c.code);
       }
@@ -403,7 +493,7 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
       s += `<text x="${sideX + 18}" y="${py + 10.5}" dominant-baseline="central" font-size="10.5" font-weight="700" fill="#115e59">${esc(label)}</text>`;
       py += 26;
     }
-    py += 8;
+    py += 17; // +9px breathing gap so '本步型材' heading (alphabetic baseline) sits ~9.3px below the last chip
   }
 
   s += `<text x="${sideX + 10}" y="${py}" font-size="12" font-weight="700" fill="#0f172a">本步型材</text>`;
@@ -426,8 +516,15 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
   );
   const procLegendH = stepProcCodes.length > 0 ? 38 : 0;
 
+  // Customer-facing sanitized amber assembly reminders (internal J_xx_ IDs stripped)
+  const sanitizedNotes = getSanitizedStepNotes(step, partIndex);
+  const wrappedNoteItems = sanitizedNotes.map((txt) => wrapTextByWidth(txt, 14.5));
+  const totalNoteLines = wrappedNoteItems.reduce((sum, arr) => sum + arr.length, 0);
+  const noteBoxH = totalNoteLines > 0 ? 22 + totalNoteLines * 13 + (wrappedNoteItems.length - 1) * 4 + 8 : 0;
+  const noteBottomGap = noteBoxH > 0 ? 8 : 0;
+
   py += 12;
-  const maxPy = sideY + imgH - 46 - procLegendH;
+  const maxPy = sideY + imgH - 46 - procLegendH - noteBoxH - noteBottomGap;
   if (stepParts.length === 0) {
     s += `<text x="${sideX + sideW / 2}" y="${py + 22}" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">无新增散件</text>`;
     s += `<text x="${sideX + sideW / 2}" y="${py + 39}" text-anchor="middle" font-size="9.5" fill="#64748b">直接使用已装半成品锁紧</text>`;
@@ -436,13 +533,30 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     for (const sp of stepParts) {
       if (py + stepRowH > maxPy + 16) break;
       const midY = py + stepRowH * 0.35;
-      s += renderPartBadgeSvg(sideX + 19, midY, sp.part_no, 9, '#2563eb', '#2563eb', '#ffffff');
+      s += renderPartBadgeSvg(sideX + 19, midY, sp.part_no, 9, '#1e3a8a', '#1e3a8a', '#ffffff');
       s += `<text x="${sideX + 34}" y="${midY}" dominant-baseline="central" font-size="11.5" font-weight="700" fill="#0f172a">${Math.round(sp.length_mm)} mm</text>`;
-      s += `<text x="${sideX + sideW - 10}" y="${midY}" text-anchor="end" dominant-baseline="central" font-size="12" font-weight="800" fill="#1d4ed8">×${sp.step_qty}</text>`;
+      s += `<text x="${sideX + sideW - 10}" y="${midY}" text-anchor="end" dominant-baseline="central" font-size="12" font-weight="800" fill="#1e3a8a">×${sp.step_qty}</text>`;
       s += `<text x="${sideX + 34}" y="${midY + 14}" dominant-baseline="central" font-size="9.5" fill="#64748b">${esc(sp.display_spec)} · ${esc(sp.machining_summary)}</text>`;
       s += `<line x1="${sideX + 10}" y1="${py + stepRowH - 2}" x2="${sideX + sideW - 10}" y2="${py + stepRowH - 2}" stroke="#e2e8f0" stroke-width="0.8"/>`;
       py += stepRowH;
     }
+  }
+
+  // Amber assembly reminders box in right-panel blank space
+  if (noteBoxH > 0) {
+    const nbY = sideY + imgH - 36 - procLegendH - noteBoxH - (procLegendH > 0 ? 6 : 0);
+    s += `<rect x="${sideX + 8}" y="${nbY}" width="${sideW - 16}" height="${noteBoxH}" rx="5" fill="#fffbeb" stroke="#d97706" stroke-width="1"/>`;
+    s += `<rect x="${sideX + 8}" y="${nbY}" width="3.5" height="${noteBoxH}" rx="1.5" fill="#d97706"/>`;
+    s += `<text x="${sideX + 17}" y="${nbY + 13}" font-size="9.5" font-weight="800" fill="#92400e">装法提醒</text>`;
+    let ty = nbY + 26;
+    wrappedNoteItems.forEach((lines, ni) => {
+      lines.forEach((line, li) => {
+        const prefix = li === 0 && wrappedNoteItems.length > 1 ? '· ' : '';
+        s += `<text x="${sideX + 17}" y="${ty}" font-size="9.2" font-weight="600" fill="#78350f">${esc(prefix + line)}</text>`;
+        ty += 13;
+      });
+      if (ni < wrappedNoteItems.length - 1) ty += 4;
+    });
   }
 
   // Optional compact process badge legend (no quantities, clickable to play demo video)
@@ -459,11 +573,11 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     }
   }
 
-  // Mini color legend at bottom of right box
+  // High-contrast B&W print-friendly color legend synced 1:1 with captureManualStepSnapshot
   const legY = sideY + imgH - 28;
-  s += `<rect x="${sideX + 10}" y="${legY}" width="12" height="8" rx="2" fill="#2563eb"/>`;
-  s += `<text x="${sideX + 27}" y="${legY + 4}" dominant-baseline="central" font-size="9.5" fill="#334155">本步新增</text>`;
-  s += `<rect x="${sideX + 10}" y="${legY + 13}" width="12" height="8" rx="2" fill="#cbd5e1" stroke="#64748b" stroke-width="0.6"/>`;
+  s += `<rect x="${sideX + 10}" y="${legY}" width="12" height="8" rx="2" fill="#1e3a8a" stroke="#0f172a" stroke-width="0.7"/>`;
+  s += `<text x="${sideX + 27}" y="${legY + 4}" dominant-baseline="central" font-size="9.5" font-weight="700" fill="#0f172a">本步新增</text>`;
+  s += `<rect x="${sideX + 10}" y="${legY + 13}" width="12" height="8" rx="2" fill="#eef2f6" stroke="#94a3b8" stroke-width="0.8"/>`;
   s += `<text x="${sideX + 27}" y="${legY + 17}" dominant-baseline="central" font-size="9.5" fill="#475569">已装框架</text>`;
 
   return s;
