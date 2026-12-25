@@ -125,8 +125,15 @@ elevation:
 | 切片 | 范围 | 状态 |
 |:--|:--|:--|
 | 1A | `style.css :root` 补 `--text-muted` / `--bg-panel` 别名（修复 §7.1） | 已合入方向 A |
-| 1B | `guide.html` 对齐主应用暗灰令牌 + 移动端友好布局 + `:focus-visible` | 已完成，待验收 |
-| 方向 A | `style.css` 全量增量精修（三层暗灰 / 细滚动条 / 统一激活态 / 步骤与预警卡 / 磨砂弹窗与 `#previewBar` / `:focus-visible` / 清除全部 Slate 灰） | 已完成，待验收 |
+| 1B | `guide.html` 对齐主应用暗灰令牌 + 移动端友好布局 + `:focus-visible` | 已发布 (`fa8cdde`) |
+| 方向 A | `style.css` 全量增量精修 + 桌面两档工效比例（`1440px` 兜底 / `>=1800px` 宽屏） | 已发布 (`fa8cdde`) |
+| 主题切换 | 深色（默认）↔ 日间浅色一键切换（`maycad-theme` 持久化 / 防闪烁 / 多标签同步 / `guide.html` 联动） | 已完成，待验收 |
+
+### 浅色主题令牌与切换规范（`html[data-theme="light"]`）
+- **持久化与同步**：`localStorage` 键名 `maycad-theme`（`'dark'` 默认 / `'light'`），读写包 `try/catch`；`<head>` 顶部内联脚本防 FOUC 并同步 `<meta name="theme-color">`（主应用深 `#1a1e25` / 浅 `#f4f6f9`；`guide.html` 深 `#1e2228` / 浅 `#f4f6f9`）；监听 `window.storage` 事件实现多标签自动同步。
+- **三层浅灰白阶梯**：凹槽/输入/表头 `#e6ebf1` → 面板/顶栏/侧栏/弹窗 `#f4f6f9` → 浮起控件/卡片 `#ffffff`（悬停 `#f1f5f9`，高位 `#e8edf3`），描边 `rgba(15, 23, 42, 0.10)`（悬停 `0.20`），文字 `#0f172a / #1e293b / #475569 / #64748b`。
+- **交互与锁定项**：主按钮维持 `#2563eb` 白字；普通激活态改为 `rgba(37,99,235,0.10)` 底 + `#2563eb` 边 + `#1d4ed8` 字；`:focus-visible` 用 `#2563eb`；`.viewport #edf1f6`、`A/B/C1/C2` 工艺色、爆炸琥珀 `#d97706`、录制红态 `#dc2626` 及 `@media print` 保持锁定不变。
+- **规则位置**：浅色覆写块必须位于 `style.css` 的 `@media print` 之前；`index.html` 与 `guide.html` 按钮内置太阳/月亮双内联 SVG，由 CSS 切换显隐，零外部 CDN。
 
 ## 1. Visual Theme & Atmosphere
 
