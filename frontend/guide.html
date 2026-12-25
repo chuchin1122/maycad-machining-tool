@@ -26,6 +26,16 @@
        离线零 CDN：仅使用本地系统字体栈，不引入任何外部字体/图标/CSS。
        数据驱动强调色（item.accentColor）由脚本以内联 style 注入，此处不覆盖。
        ===================================================================== */
+    /* 本地离线精简子集可变字体：Noto Sans SC (wght 400–700，4196 字符，976.0 KB，零 CDN) */
+    @font-face {
+      font-family: "Noto Sans SC";
+      src: url("./vendor/fonts/NotoSansSC-VF-subset.woff2") format("woff2-variations"),
+           url("./vendor/fonts/NotoSansSC-VF-subset.woff2") format("woff2");
+      font-weight: 400 700;
+      font-style: normal;
+      font-display: swap;
+    }
+
     :root {
       /* 中性色阶（主应用唯一中性色阶） */
       --bg: #1e2228;              /* 页面底 = 主应用 --bg */
@@ -63,7 +73,7 @@
       --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent-lighter);
       --ease: 0.14s ease;
 
-      --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      --font-ui: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       color-scheme: dark;
     }

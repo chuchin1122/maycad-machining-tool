@@ -250,6 +250,15 @@ let rawSceneText = '';
 let rawSceneHasBom = false;
 let rawSceneFileName = '';
 let pendingAfterAttachSource = null; // 'save_mctool' | 'export_raw_scene' | null
+function escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function defaultOrderMeta() {
   const now = new Date();
   const yyyy = now.getFullYear();
@@ -276,7 +285,6 @@ let assemblyPlan = null;
 let previewMode = false;
 let previewStepIdx = 0;
 let previewShowUpcomingWireframe = false;
-let previewPlayTimer = null;
 let previewAnimSpeed = 1; // 0.5 | 1 | 2
 let previewCameraMode = 'auto'; // 'auto' | 'fixed'
 let previewAnimMode = 'idle'; // 'idle' | 'single' | 'playing' | 'recording'
@@ -301,6 +309,7 @@ let previewRecordCanvas = null;
 let previewRecordCtx = null;
 let previewRecordFormat = null;
 let previewRecordStream = null;
+let previewRecordSessionId = 0;
 let previewLastCamLabel = '';
 let sheetUnit = 'cm';
 let lastSheetPages = [];
@@ -445,7 +454,6 @@ const COLORS = {
   profileHoverDst: 0xfde68a,
   profileSelected: 0x3b82f6,
   edgeDefault: 0x1f2937,
-  slotLine: 0x64748b,
   jointUnannotated: 0x06b6d4, // Bright cyan so unannotated arrows pop clearly
   jointOutline: 0xffffff,
   jointHover: 0xfacc15,
@@ -484,7 +492,7 @@ function restoreSnapshot(snapStr) {
   derivedOverrides = s.derivedOverrides || {};
   spareOverrides = s.spareOverrides || {};
   customItems = s.customItems || [];
-  assemblyOverrides = s.assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
+  assemblyOverrides = s.assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
   updateUndoButtons();
   refreshCompiled();
 }
@@ -589,17 +597,34 @@ function renderBrushButtons() {
   }
 }
 
+const TEXTURE_MAP_KEYS = [
+  'map', 'alphaMap', 'aoMap', 'bumpMap', 'displacementMap',
+  'emissiveMap', 'envMap', 'lightMap', 'metalnessMap', 'normalMap', 'roughnessMap',
+];
+
 function clearGroup(group) {
+  const geoms = new Set();
+  const mats = new Set();
+  const texs = new Set();
   while (group.children.length > 0) {
     const child = group.children.pop();
     child.traverse((node) => {
-      if (node.geometry) node.geometry.dispose();
+      if (node.geometry) geoms.add(node.geometry);
       if (node.material) {
-        if (Array.isArray(node.material)) node.material.forEach((m) => m.dispose());
-        else node.material.dispose();
+        const list = Array.isArray(node.material) ? node.material : [node.material];
+        for (const m of list) {
+          if (!m) continue;
+          mats.add(m);
+          for (const tk of TEXTURE_MAP_KEYS) {
+            if (m[tk] && typeof m[tk].dispose === 'function') texs.add(m[tk]);
+          }
+        }
       }
     });
   }
+  for (const t of texs) t.dispose();
+  for (const m of mats) m.dispose();
+  for (const g of geoms) g.dispose();
 }
 
 function getBaseModule(w, h) {
@@ -676,22 +701,6 @@ function buildSlotStripsGroup(w, len, h) {
   }
 
   return group;
-}
-
-function makeSlotLinesGeometry(w, len, h) {
-  const hx = w / 2 + 0.6;
-  const hz = h / 2 + 0.6;
-  const y0 = -len / 2;
-  const y1 = len / 2;
-  const pts = [
-    hx, y0, 0, hx, y1, 0,
-    -hx, y0, 0, -hx, y1, 0,
-    0, y0, hz, 0, y1, hz,
-    0, y0, -hz, 0, y1, -hz,
-  ];
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  return geom;
 }
 
 function makeStartZeroSprite() {
@@ -821,15 +830,25 @@ function isOuterEntryOccluded(joint, dstProfile) {
 
 function applyLocalXray(group, isOccluded) {
   if (!isOccluded) return;
+  const clonedMap = new Map();
   group.traverse((node) => {
     if (node.isMesh && node.material && node.material.visible !== false) {
-      node.material = node.material.clone();
-      node.material.depthTest = false;
-      node.material.transparent = true;
-      node.material.opacity = 0.88;
+      const oldMat = node.material;
+      let nextMat = clonedMap.get(oldMat);
+      if (!nextMat) {
+        nextMat = oldMat.clone();
+        nextMat.depthTest = false;
+        nextMat.transparent = true;
+        nextMat.opacity = 0.88;
+        clonedMap.set(oldMat, nextMat);
+      }
+      node.material = nextMat;
       node.renderOrder = 920;
     }
   });
+  for (const oldMat of clonedMap.keys()) {
+    oldMat.dispose();
+  }
 }
 
 function buildRealisticScrew(joint, dstProfile, colorHex, isHighlighted, variant, isOccluded = false) {
@@ -1550,21 +1569,6 @@ function updateProfileMaterials() {
   updateStartMarker();
 }
 
-function buildCompileRequestBody() {
-  return {
-    model: currentPayload.model,
-    joints: currentPayload.joints,
-    annotations,
-    manual_holes: manualHoles,
-    order_meta: orderMeta,
-    bom_extras: {
-      spare_overrides: spareOverrides,
-      derived_overrides: derivedOverrides,
-      custom_items: customItems,
-    },
-  };
-}
-
 function refreshCompiled() {
   if (!currentPayload) return;
   rebuildJointAndAnnotationVisuals();
@@ -1738,9 +1742,9 @@ function renderInspector() {
     const processBtns = Object.entries(rulesConfig?.processes || {})
       .map(([key, def]) => {
         const isCurrent = ids.length === 1 && annotations[ids[0]]?.process === key;
-        return `<button class="btn btn-block ${isCurrent ? 'active' : ''}" data-proc="${key}">
-          <span><span class="color-dot" style="background:${def.color}"></span>${def.label}</span>
-          <span class="muted">${def.short_code || ''}</span>
+        return `<button class="btn btn-block ${isCurrent ? 'active' : ''}" data-proc="${escHtml(key)}">
+          <span><span class="color-dot" style="background:${escHtml(def.color)}"></span>${escHtml(def.label)}</span>
+          <span class="muted">${escHtml(def.short_code || '')}</span>
         </button>`;
       })
       .join('');
@@ -1760,7 +1764,7 @@ function renderInspector() {
       const curSide = Number(sampleAnn.whistle_single_side) === 1 ? 1 : 0;
       const pairFaces = curPair.split('+');
       const singleSideBtn = curCount === 1
-        ? `<button id="btnFlipWhistleSingle" class="btn btn-block"><span>单面位置切换</span><span class="tag tag-ok">面 ${pairFaces[curSide]}</span></button>`
+        ? `<button id="btnFlipWhistleSingle" class="btn btn-block"><span>单面位置切换</span><span class="tag tag-ok">面 ${escHtml(pairFaces[curSide])}</span></button>`
         : '';
       whistleSwitchHtml = `
         <div class="kv-row" style="margin:6px 0 4px"><span class="muted">口哨孔面数</span>
@@ -1789,19 +1793,19 @@ function renderInspector() {
         const jConflicts = buildJointConflictMap().get(j.joint_id) || [];
         const jConflictsHtml = jConflicts.length
           ? `<div class="kv-section"><div class="kv-title">冲突预警</div>${jConflicts
-              .map((c) => `<div class="conflict-item ${c.severity}">${c.message}</div>`)
+              .map((c) => `<div class="conflict-item ${escHtml(c.severity)}">${escHtml(c.message)}</div>`)
               .join('')}</div>`
           : '';
         detailHtml = `
           <div class="kv-section">
             <div class="kv-title">节点详情</div>
-            ${kvRow('ID', j.joint_id)}
-            ${j.slot_total > 1 ? kvRow('槽位', `孔 ${j.slot_index}/${j.slot_total}`) : ''}
-            ${kvRow('源 (src)', `#${j.src_profile_id} (${srcP ? Math.round(srcP.length_mm) + 'mm ' : ''}${j.src_end})`)}
-            ${kvRow('目标 (dst)', `#${j.dst_profile_id} (${dstP ? Math.round(dstP.length_mm) + 'mm ' : ''}面 ${j.dst_face})`)}
+            ${kvRow('ID', escHtml(j.joint_id))}
+            ${j.slot_total > 1 ? kvRow('槽位', `孔 ${escHtml(j.slot_index)}/${escHtml(j.slot_total)}`) : ''}
+            ${kvRow('源 (src)', `#${escHtml(j.src_profile_id)} (${srcP ? Math.round(srcP.length_mm) + 'mm ' : ''}${escHtml(j.src_end)})`)}
+            ${kvRow('目标 (dst)', `#${escHtml(j.dst_profile_id)} (${dstP ? Math.round(dstP.length_mm) + 'mm ' : ''}面 ${escHtml(j.dst_face)})`)}
             ${kvRow('偏移 offset', `${j.dst_offset_mm.toFixed(2)} mm`)}
             ${kvRow('间隙 gap', `${j.gap_mm.toFixed(3)} mm`)}
-            ${kvRow('源连接件', mc ? `<span class="tag tag-ok">${mc.connector_model}</span>` : '<span class="tag tag-warn">未命中</span>')}
+            ${kvRow('源连接件', mc ? `<span class="tag tag-ok">${escHtml(mc.connector_model)}</span>` : '<span class="tag tag-warn">未命中</span>')}
           </div>${jConflictsHtml}`;
       }
     }
@@ -1889,13 +1893,13 @@ function renderInspector() {
           .map((sf) => {
             const isManual = sf.source.startsWith('manual:');
             const delBtn = isManual
-              ? `<button class="btn-link" data-del-manual="${sf.source.slice(7)}">删除</button>`
+              ? `<button class="btn-link" data-del-manual="${escHtml(sf.source.slice(7))}">删除</button>`
               : '';
-            const thru = sf.through_to_face ? ` → 贯穿至 ${sf.through_to_face}` : '';
+            const thru = sf.through_to_face ? ` → 贯穿至 ${escHtml(sf.through_to_face)}` : '';
             return `<div class="mach-item">
-              <div class="mach-head"><span>面 ${sf.face} · ${sf.op_type}${thru}</span>${delBtn}</div>
-              <div class="muted">距0端: ${sf.offset_mm} mm | 就近(${sf.nearest_end}): ${sf.nearest_end_dist_mm} mm</div>
-              <div class="muted">来源: ${sf.source}${sf.note ? ` · ${sf.note}` : ''}</div>
+              <div class="mach-head"><span>面 ${escHtml(sf.face)} · ${escHtml(sf.op_type)}${thru}</span>${delBtn}</div>
+              <div class="muted">距0端: ${escHtml(sf.offset_mm)} mm | 就近(${escHtml(sf.nearest_end)}): ${escHtml(sf.nearest_end_dist_mm)} mm</div>
+              <div class="muted">来源: ${escHtml(sf.source)}${sf.note ? ` · ${escHtml(sf.note)}` : ''}</div>
             </div>`;
           })
           .join('')
@@ -1903,7 +1907,7 @@ function renderInspector() {
 
     const conflictsHtml = pConflicts.length
       ? `<div class="kv-section"><div class="kv-title">冲突预警</div>${pConflicts
-          .map((c) => `<div class="conflict-item ${c.severity}">${c.message}</div>`)
+          .map((c) => `<div class="conflict-item ${escHtml(c.severity)}">${escHtml(c.message)}</div>`)
           .join('')}</div>`
       : '';
 
@@ -1911,8 +1915,8 @@ function renderInspector() {
       ${conflictsHtml}
       <div class="kv-section">
         <div class="kv-title">基本属性</div>
-        ${kvRow('型号', p.profile_type)}
-        ${kvRow('截面', `${p.section_w} × ${p.section_h} mm`)}
+        ${kvRow('型号', escHtml(p.profile_type))}
+        ${kvRow('截面', `${escHtml(p.section_w)} × ${escHtml(p.section_h)} mm`)}
         ${kvRow('长度', `${p.length_mm.toFixed(1)} mm`)}
         ${kvRow('端面攻丝 (0端 / 远端)', `${startTaps} / ${endTaps}`)}
       </div>
@@ -1990,7 +1994,7 @@ function renderInspector() {
         : (finishColor ? `${g.shortName} ${finishColor}` : g.shortName);
       const meters = (g.totalMm / 1000.0).toFixed(2);
       return `<div class="mat-summary-row">
-        <span class="mat-summary-name" title="${displayName}">${displayName}</span>
+        <span class="mat-summary-name" title="${escHtml(displayName)}">${escHtml(displayName)}</span>
         <span class="mat-summary-val">${g.count} 根 · ${meters} m</span>
       </div>`;
     })
@@ -2021,14 +2025,14 @@ function renderInspector() {
             const conflictBadge = jConflicts.length
               ? ` <span class="tag tag-conflict">⚠ 冲突</span>`
               : '';
-            const titleAttr = jConflicts.length ? ` title="${jConflicts.map((c) => c.message).join('；').replace(/"/g, '&quot;')}"` : '';
+            const titleAttr = jConflicts.length ? ` title="${escHtml(jConflicts.map((c) => c.message).join('；'))}"` : '';
             const yStr = `Y=${Math.round(j.contact_point_xyz[1])}`;
-            return `<div class="list-item${jConflicts.length ? ' list-item-conflict' : ''}" data-pick-joint="${j.joint_id}"${titleAttr}>
+            return `<div class="list-item${jConflicts.length ? ' list-item-conflict' : ''}" data-pick-joint="${escHtml(j.joint_id)}"${titleAttr}>
               <div class="list-item-main">
-                <span class="color-dot" style="background:${color}"></span>
-                <span class="list-item-title">#${j.src_profile_id}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${j.dst_profile_id}(${dstP ? Math.round(dstP.length_mm) : '?'}/${j.dst_face})${slotLabel}${conflictBadge}</span>
+                <span class="color-dot" style="background:${escHtml(color)}"></span>
+                <span class="list-item-title">#${escHtml(j.src_profile_id)}(${srcP ? Math.round(srcP.length_mm) : '?'}) → #${escHtml(j.dst_profile_id)}(${dstP ? Math.round(dstP.length_mm) : '?'}/${escHtml(j.dst_face)})${escHtml(slotLabel)}${conflictBadge}</span>
               </div>
-              <span class="list-item-meta">${yStr}</span>
+              <span class="list-item-meta">${escHtml(yStr)}</span>
             </div>`;
           })
           .join('')
@@ -2050,9 +2054,9 @@ function renderInspector() {
         const tapCnt = (pm?.end_features?.start?.length || 0) + (pm?.end_features?.end?.length || 0);
         const seriesMatch = String(p.profile_type || '').match(/(4040|3030|2020)/);
         const specTag = isMultiProfileType ? `${seriesMatch ? seriesMatch[1] : p.profile_type} · ` : '';
-        return `<div class="list-item" data-pick-profile="${p.id}">
+        return `<div class="list-item" data-pick-profile="${escHtml(p.id)}">
           <div class="list-item-main">
-            <span class="list-item-title">型材 #${p.id} · ${specTag}${Math.round(p.length_mm)}mm</span>
+            <span class="list-item-title">型材 #${escHtml(p.id)} · ${escHtml(specTag)}${Math.round(p.length_mm)}mm</span>
           </div>
           <span class="list-item-meta">攻${tapCnt}/孔${sideCnt}</span>
         </div>`;
@@ -2062,7 +2066,7 @@ function renderInspector() {
 
   const conflictsHtml = conflicts.length
     ? `<div class="kv-section"><div class="kv-title">冲突预警 (${conflicts.length})</div>${conflicts
-        .map((c) => `<div class="conflict-item ${c.severity}" data-jump-profile="${c.profile_id}">${c.message}</div>`)
+        .map((c) => `<div class="conflict-item ${escHtml(c.severity)}" data-jump-profile="${escHtml(c.profile_id)}">${escHtml(c.message)}</div>`)
         .join('')}</div>`
     : '';
 
@@ -2179,8 +2183,8 @@ function renderBomModal() {
       const curVal = overridesObj[item.profile_type] !== undefined ? overridesObj[item.profile_type] : '';
       const dimTag = `${Math.round(item.section_w)}×${Math.round(item.section_h)}`;
       return `<label class="bom-override-item">
-        <span class="bom-override-tag">${dimTag}</span>
-        <input type="text" data-p-override="${item.profile_type}" value="${curVal}" placeholder="${autoSpec}" />
+        <span class="bom-override-tag">${escHtml(dimTag)}</span>
+        <input type="text" data-p-override="${escHtml(item.profile_type)}" value="${escHtml(curVal)}" placeholder="${escHtml(autoSpec)}" />
       </label>`;
     })
     .join('');
@@ -2196,11 +2200,11 @@ function renderBomModal() {
     ? derived
         .map(
           (h) => `<tr class="bom-row-active">
-            <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${h.name}" data-dov-key="${h.key}" data-dov-field="name" /></td>
-            <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${h.spec || ''}" data-dov-key="${h.key}" data-dov-field="spec" /></td>
-            <td class="bom-col-center"><span class="bom-mobile-lbl">单套</span><strong>${h.per_set_qty}</strong></td>
-            <td class="bom-col-center"><span class="bom-mobile-lbl">备用量</span><input type="number" min="0" value="${h.spare_qty}" data-dov-key="${h.key}" data-dov-field="spare_qty" /></td>
-            <td class="bom-col-total"><span class="bom-mobile-lbl">汇总</span><strong>${h.display_expr}</strong></td>
+            <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${escHtml(h.name)}" data-dov-key="${escHtml(h.key)}" data-dov-field="name" /></td>
+            <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${escHtml(h.spec || '')}" data-dov-key="${escHtml(h.key)}" data-dov-field="spec" /></td>
+            <td class="bom-col-center"><span class="bom-mobile-lbl">单套</span><strong>${escHtml(h.per_set_qty)}</strong></td>
+            <td class="bom-col-center"><span class="bom-mobile-lbl">备用量</span><input type="number" min="0" value="${escHtml(h.spare_qty)}" data-dov-key="${escHtml(h.key)}" data-dov-field="spare_qty" /></td>
+            <td class="bom-col-total"><span class="bom-mobile-lbl">汇总</span><strong>${escHtml(h.display_expr)}</strong></td>
           </tr>`
         )
         .join('')
@@ -2215,13 +2219,13 @@ function renderBomModal() {
       const unitStr = it.unit || '个';
       const summaryStr = isActive ? `= ${total} ${unitStr}` : '-';
       return `<tr class="${isActive ? 'bom-row-active' : 'bom-row-dim'}">
-        <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${it.name}" data-ci-idx="${idx}" data-ci-field="name" placeholder="配件名称" /></td>
-        <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${it.spec || ''}" data-ci-idx="${idx}" data-ci-field="spec" placeholder="规格" /></td>
-        <td class="bom-col-center"><span class="bom-mobile-lbl">单位</span><input type="text" value="${unitStr}" style="width:46px;text-align:center" data-ci-idx="${idx}" data-ci-field="unit" /></td>
-        <td class="bom-col-center"><span class="bom-mobile-lbl">数量</span><input type="number" min="0" value="${perSet}" data-ci-idx="${idx}" data-ci-field="per_set_qty" /></td>
+        <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${escHtml(it.name)}" data-ci-idx="${idx}" data-ci-field="name" placeholder="配件名称" /></td>
+        <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${escHtml(it.spec || '')}" data-ci-idx="${idx}" data-ci-field="spec" placeholder="规格" /></td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">单位</span><input type="text" value="${escHtml(unitStr)}" style="width:46px;text-align:center" data-ci-idx="${idx}" data-ci-field="unit" /></td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">数量</span><input type="number" min="0" value="${escHtml(perSet)}" data-ci-idx="${idx}" data-ci-field="per_set_qty" /></td>
         <td class="bom-col-center"><span class="bom-mobile-lbl">乘套数</span><input type="checkbox" class="bom-check" ${it.multiply_by_sets ? 'checked' : ''} data-ci-idx="${idx}" data-ci-field="multiply_by_sets" /></td>
-        <td class="bom-col-center"><span class="bom-mobile-lbl">备用</span><input type="number" min="0" value="${spare}" data-ci-idx="${idx}" data-ci-field="spare_qty" /></td>
-        <td class="bom-col-total"><span class="bom-mobile-lbl">汇总</span>${summaryStr}</td>
+        <td class="bom-col-center"><span class="bom-mobile-lbl">备用</span><input type="number" min="0" value="${escHtml(spare)}" data-ci-idx="${idx}" data-ci-field="spare_qty" /></td>
+        <td class="bom-col-total"><span class="bom-mobile-lbl">汇总</span>${escHtml(summaryStr)}</td>
         <td class="bom-col-center bom-cell-del"><button type="button" class="bom-del-btn" title="删除此项" data-ci-del="${idx}">×</button></td>
       </tr>`;
     })
@@ -2232,13 +2236,13 @@ function renderBomModal() {
     <div class="bom-section-card">
       <div class="bom-section-title"><span>订单抬头信息</span></div>
       <div class="bom-order-grid">
-        <label>客户名<input id="omCustomer" type="text" value="${orderMeta.customer_name || ''}" placeholder="如：阙先生" /></label>
-        <label>日期<input id="omDate" type="text" value="${orderMeta.order_date || ''}" placeholder="如：2026/12/24" /></label>
+        <label>客户名<input id="omCustomer" type="text" value="${escHtml(orderMeta.customer_name || '')}" placeholder="如：阙先生" /></label>
+        <label>日期<input id="omDate" type="text" value="${escHtml(orderMeta.order_date || '')}" placeholder="如：2026/12/24" /></label>
         <label>型材颜色 / 表面
-          <input id="omFinish" type="text" value="${orderMeta.profile_finish || ''}" placeholder="银白" />
+          <input id="omFinish" type="text" value="${escHtml(orderMeta.profile_finish || '')}" placeholder="银白" />
           <div class="finish-chips">${finishChipsHtml}</div>
         </label>
-        <label>套数<input id="omSets" type="number" min="1" value="${sets}" /></label>
+        <label>套数<input id="omSets" type="number" min="1" value="${escHtml(sets)}" /></label>
       </div>
       ${overridesBlockHtml}
     </div>
@@ -2392,7 +2396,7 @@ function getHitObject(clientX, clientY) {
 }
 
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (assemblyMode) {
+  if (assemblyMode || previewMode) {
     hoverTooltipEl.classList.add('hidden');
     return;
   }
@@ -2435,7 +2439,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 });
 
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (assemblyMode) return;
+  if (assemblyMode || previewMode) return;
   if (e.button !== 0) return; // Only left-click selects/annotates; right-drag rotates
   if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) return;
   const hit = getHitObject(e.clientX, e.clientY);
@@ -2482,6 +2486,14 @@ btnResetView.addEventListener('click', () => {
 });
 
 btnToggleXray.addEventListener('click', () => {
+  if (assemblyMode) {
+    showToast('尺寸标识图模式下已关闭半透明以保证出图清晰');
+    return;
+  }
+  if (previewMode) {
+    showToast('组装预演模式下不支持半透明视图，退出预演后可切换');
+    return;
+  }
   xrayEnabled = !xrayEnabled;
   updateToggleButtons();
   updateProfileMaterials();
@@ -2490,8 +2502,9 @@ btnToggleXray.addEventListener('click', () => {
 btnToggleJoints.addEventListener('click', () => {
   jointsVisible = !jointsVisible;
   updateToggleButtons();
-  jointsGroup.visible = jointsVisible;
-  annotationsGroup.visible = jointsVisible;
+  const show = jointsVisible && !assemblyMode;
+  jointsGroup.visible = show && !previewMode;
+  annotationsGroup.visible = show && !(previewMode && (previewSubMode === 'explode' || previewExplodeFactor > 0));
 });
 
 btnUndo.addEventListener('click', () => {
@@ -2551,14 +2564,22 @@ btnPrintSheet.addEventListener('click', () => {
   window.print();
 });
 btnExportPng.addEventListener('click', async () => {
-  renderSheetPreview();
-  const base = (currentPayload?.summary?.source_file || 'cut_list').replace(/\.scene$/i, '');
-  if (lastSheetPages.length <= 1) {
-    await exportSvgStringToPng(lastSheetPages[0], `${base}_开料加工单.png`, 2.5);
-  } else {
-    for (let i = 0; i < lastSheetPages.length; i++) {
-      await exportSvgStringToPng(lastSheetPages[i], `${base}_开料加工单_P${i + 1}.png`, 2.5);
+  if (btnExportPng.disabled) return;
+  btnExportPng.disabled = true;
+  try {
+    renderSheetPreview();
+    const base = (currentPayload?.summary?.source_file || 'cut_list').replace(/\.(scene|mctool)$/i, '');
+    if (lastSheetPages.length <= 1) {
+      await exportSvgStringToPng(lastSheetPages[0], `${base}_开料加工单.png`, 2.5);
+    } else {
+      for (let i = 0; i < lastSheetPages.length; i++) {
+        await exportSvgStringToPng(lastSheetPages[i], `${base}_开料加工单_P${i + 1}.png`, 2.5);
+      }
     }
+  } catch (err) {
+    showToast(`导出加工单 PNG 失败：${err.message}`, 3800);
+  } finally {
+    btnExportPng.disabled = false;
   }
 });
 
@@ -2582,13 +2603,18 @@ function saveRecentFileEntry(entry) {
   while (list.length > MAX_RECENT_FILES) list.pop();
 
   // If localStorage hits quota, evict oldest entries until it fits
+  let saved = false;
   while (list.length > 0) {
     try {
       localStorage.setItem(RECENT_FILES_KEY, JSON.stringify(list));
+      saved = true;
       break;
     } catch {
       list.pop();
     }
+  }
+  if (!saved) {
+    showToast('本地存储空间不足，未能写入最近打开记录（当前工程仍可正常保存为 .mctool）', 4000);
   }
   renderFileDropdown();
 }
@@ -2670,6 +2696,7 @@ if (attachSourceSceneInputEl) {
         rawSceneText: content,
         rawSceneHasBom: hasBom,
         rawSceneFileName: file.name,
+        project: buildCurrentProjectPayload(),
       });
       if (newCount !== curCount) {
         alert(`已补齐源数据（但请注意：所选 .scene 型材数为 ${newCount} 根，当前画布为 ${curCount} 根），已保留当前全部标注。`);
@@ -2939,14 +2966,22 @@ function applyLoadedModel(payload, filename = '') {
     return false;
   }
 
-  // Clear all previous state & scene caches
+  // Clear all previous state, active modes, modals & scene caches
+  if (assemblyMode) exitAssemblyMode();
+  if (previewMode) exitPreviewMode();
+  closeAssemblyPreviewModal();
+  if (guideVideoModalEl && !guideVideoModalEl.classList.contains('hidden')) closeGuideVideoModal();
+  bomModalEl?.classList.add('hidden');
+  sheetModalEl?.classList.add('hidden');
+  manualModalEl?.classList.add('hidden');
+  saveMctoolModalEl?.classList.add('hidden');
+  sceneUpdateModalEl?.classList.add('hidden');
   annotations = {};
   manualHoles = [];
   orderMeta = { ...defaultOrderMeta(), profile_finish: inferDefaultFinish(payload.model) };
   derivedOverrides = {};
   spareOverrides = {};
   assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
-  if (previewMode) exitPreviewMode();
   assemblyPlan = null;
   customItems = buildSeriesDefaultExtras(inferPrimarySeries(payload.model), orderMeta.profile_finish);
   lastFrameSnapshotUrl = '';
@@ -3134,6 +3169,7 @@ async function updateSourceSceneFile(file) {
       rawSceneText: newSceneText,
       rawSceneHasBom: newHasBom,
       rawSceneFileName: file.name,
+      project: migratedProj,
     });
     renderFileDropdown('recent:0');
     renderSceneUpdateReport(report, file.name);
@@ -3994,13 +4030,6 @@ function renderAssemblyCompositeCanvas() {
   // Temporarily render Three.js at exact (canvasW, frameH) landscape resolution when viewport is narrower
   const needTempResize = canvasW !== viewW || frameH !== viewH;
   const savedAspect = camera.aspect;
-  if (needTempResize) {
-    camera.aspect = canvasW / frameH;
-    camera.updateProjectionMatrix();
-    renderer.setSize(canvasW, frameH, false);
-  }
-  renderer.render(scene, camera);
-
   const out = document.createElement('canvas');
   out.width = canvasW * scale;
   out.height = (frameH + headerH + footerH) * scale;
@@ -4008,51 +4037,60 @@ function renderAssemblyCompositeCanvas() {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, out.width, out.height);
 
-  // Header
-  ctx.save();
-  ctx.scale(scale, scale);
-  const titleBase = (orderMeta.customer_name || '').trim() || currentPayload.summary.source_file.replace(/\.scene$/i, '');
-  ctx.fillStyle = '#0f172a';
-  ctx.font = "800 22px 'Microsoft YaHei', 'SimHei', sans-serif";
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(
-    isBoundsMode ? `${titleBase} — 铝型材内外尺寸图` : `${titleBase} — 铝型材组装尺寸标识图`,
-    24,
-    30
-  );
-
-  const sz = currentPayload.summary.bounds_mm?.size || [0, 0, 0];
-  const boundsText = isBoundsMode
-    ? `${formatDimensionValue(dimData.outer.width_mm, asmUnit)}×${formatDimensionValue(dimData.outer.depth_mm, asmUnit)}×${formatDimensionValue(dimData.outer.height_mm, asmUnit)} ${unitSuffix}`
-    : `${Math.round(sz[0] / 10)}×${Math.round(sz[2] / 10)}×${Math.round(sz[1] / 10)} cm`;
-  const specLabel = isMultiSpec
-    ? specs.map((s) => `${s.spec}×${s.totalCount}`).join(' + ')
-    : (orderMeta.profile_finish || specs[0]?.spec || '');
-  ctx.fillStyle = '#475569';
-  ctx.font = "600 13px 'Microsoft YaHei', 'SimHei', sans-serif";
-  ctx.fillText(`外框尺寸：${boundsText}    型材：${specLabel}    单位：${asmUnit}`, 24, 56);
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(20, headerH - 1);
-  ctx.lineTo(canvasW - 20, headerH - 1);
-  ctx.stroke();
-  ctx.restore();
-
-  // Main 3D frame + projected 2D labels (exact matching coordinate space)
-  ctx.drawImage(renderer.domElement, 0, headerH * scale, canvasW * scale, frameH * scale);
-  ctx.save();
-  ctx.translate(0, headerH * scale);
-  drawAssemblyLabelsOnCtx(ctx, canvasW, frameH, scale);
-  ctx.restore();
-
-  // Restore viewport camera & renderer size immediately after compositing
-  if (needTempResize) {
-    camera.aspect = savedAspect;
-    camera.updateProjectionMatrix();
-    renderer.setSize(viewW, viewH, false);
+  try {
+    if (needTempResize) {
+      camera.aspect = canvasW / frameH;
+      camera.updateProjectionMatrix();
+      renderer.setSize(canvasW, frameH, false);
+    }
     renderer.render(scene, camera);
+
+    // Header
+    ctx.save();
+    ctx.scale(scale, scale);
+    const titleBase = (orderMeta.customer_name || '').trim() || currentPayload.summary.source_file.replace(/\.(scene|mctool)$/i, '');
+    ctx.fillStyle = '#0f172a';
+    ctx.font = "800 22px 'Microsoft YaHei', 'SimHei', sans-serif";
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      isBoundsMode ? `${titleBase} — 铝型材内外尺寸图` : `${titleBase} — 铝型材组装尺寸标识图`,
+      24,
+      30
+    );
+
+    const sz = currentPayload.summary.bounds_mm?.size || [0, 0, 0];
+    const boundsText = isBoundsMode
+      ? `${formatDimensionValue(dimData.outer.width_mm, asmUnit)}×${formatDimensionValue(dimData.outer.depth_mm, asmUnit)}×${formatDimensionValue(dimData.outer.height_mm, asmUnit)} ${unitSuffix}`
+      : `${Math.round(sz[0] / 10)}×${Math.round(sz[2] / 10)}×${Math.round(sz[1] / 10)} cm`;
+    const specLabel = isMultiSpec
+      ? specs.map((s) => `${s.spec}×${s.totalCount}`).join(' + ')
+      : (orderMeta.profile_finish || specs[0]?.spec || '');
+    ctx.fillStyle = '#475569';
+    ctx.font = "600 13px 'Microsoft YaHei', 'SimHei', sans-serif";
+    ctx.fillText(`外框尺寸：${boundsText}    型材：${specLabel}    单位：${asmUnit}`, 24, 56);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(20, headerH - 1);
+    ctx.lineTo(canvasW - 20, headerH - 1);
+    ctx.stroke();
+    ctx.restore();
+
+    // Main 3D frame + projected 2D labels (exact matching coordinate space)
+    ctx.drawImage(renderer.domElement, 0, headerH * scale, canvasW * scale, frameH * scale);
+    ctx.save();
+    ctx.translate(0, headerH * scale);
+    drawAssemblyLabelsOnCtx(ctx, canvasW, frameH, scale);
+    ctx.restore();
+  } finally {
+    // Restore viewport camera & renderer size immediately after compositing
+    if (needTempResize) {
+      camera.aspect = savedAspect;
+      camera.updateProjectionMatrix();
+      renderer.setSize(viewW, viewH, false);
+      renderer.render(scene, camera);
+    }
   }
 
   // Footer legend & grouped summary
@@ -4204,7 +4242,7 @@ function renderAssemblyCompositeCanvas() {
 }
 
 function getAssemblyPngFilename() {
-  const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.scene$/i, '');
+  const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.(scene|mctool)$/i, '');
   const suffix = asmLabelMode === 'bounds' ? '内外尺寸图' : '尺寸标识图';
   return `${baseName}_${suffix}.png`;
 }
@@ -4317,12 +4355,35 @@ btnModalPrintAssembly.addEventListener('click', () => {
 </html>`);
   doc.close();
 
+  let iframeRemoved = false;
+  const removeIframe = () => {
+    if (iframeRemoved) return;
+    iframeRemoved = true;
+    iframe.remove();
+  };
+  const fallbackTimer = setTimeout(removeIframe, 15000);
   const img = doc.getElementById('printImg');
+  if (!img) {
+    clearTimeout(fallbackTimer);
+    removeIframe();
+    return;
+  }
+  img.onerror = () => {
+    clearTimeout(fallbackTimer);
+    removeIframe();
+    showToast('打印图片加载失败，请重试或改为下载 PNG', 3600);
+  };
   img.onload = () => {
     setTimeout(() => {
-      iframe.contentWindow.focus();
-      iframe.contentWindow.print();
-      setTimeout(() => iframe.remove(), 2000);
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch (err) {
+        showToast(`调起打印失败：${err.message}`, 3600);
+      } finally {
+        clearTimeout(fallbackTimer);
+        setTimeout(removeIframe, 2000);
+      }
     }, 60);
   };
 });
@@ -4547,9 +4608,10 @@ function resetAllProfileTransforms() {
 function computeStepTargetCamera(step) {
   if (!step) return null;
   const locked = assemblyOverrides?.step_cameras?.[step.id];
-  if (locked?.position && locked?.target) {
+  const lockedPos = locked?.pos || locked?.position;
+  if (Array.isArray(lockedPos) && lockedPos.length === 3 && Array.isArray(locked?.target) && locked.target.length === 3) {
     return {
-      position: new THREE.Vector3(locked.position[0], locked.position[1], locked.position[2]),
+      position: new THREE.Vector3(lockedPos[0], lockedPos[1], lockedPos[2]),
       target: new THREE.Vector3(locked.target[0], locked.target[1], locked.target[2]),
     };
   }
@@ -5616,12 +5678,12 @@ function captureVideoFrame() {
   }
 }
 
-function cleanupVideoRecordingState() {
+function cleanupVideoRecordingState({ restoreScene = true } = {}) {
   if (previewRecordStream) {
     previewRecordStream.getTracks().forEach((tr) => tr.stop());
     previewRecordStream = null;
   }
-  if (previewRecordSaved) {
+  if (restoreScene && previewRecordSaved) {
     renderer.setPixelRatio(previewRecordSaved.pixelRatio);
     renderer.setSize(previewRecordSaved.size.x, previewRecordSaved.size.y, false);
     camera.aspect = previewRecordSaved.aspect;
@@ -5631,8 +5693,8 @@ function cleanupVideoRecordingState() {
     controls.update();
     groundAxesGroup.visible = previewRecordSaved.groundVis;
     scene.background = previewRecordSaved.bg;
-    previewRecordSaved = null;
   }
+  previewRecordSaved = null;
   previewActiveRecorder = null;
   previewRecordCanvas = null;
   previewRecordCtx = null;
@@ -5652,7 +5714,7 @@ function cleanupVideoRecordingState() {
   if (previewStepSliderEl) previewStepSliderEl.disabled = false;
   if (chkUpcomingWireframeEl) chkUpcomingWireframeEl.disabled = false;
   syncExplodeControlsUi();
-  if (previewMode) {
+  if (restoreScene && previewMode) {
     previewCalloutAlpha = 1;
     previewCalloutFadeStartMs = 0;
     renderer.render(scene, camera);
@@ -5737,7 +5799,15 @@ function startVideoRecording() {
     cctx?.clearRect(0, 0, assemblyLabelCanvas.width, assemblyLabelCanvas.height);
   }
 
-  previewRecordStream = previewRecordCanvas.captureStream(30);
+  const sessionId = ++previewRecordSessionId;
+  const startPayload = currentPayload;
+  try {
+    previewRecordStream = previewRecordCanvas.captureStream(30);
+  } catch (err) {
+    cleanupVideoRecordingState();
+    showToast(`启动视频采集失败: ${err.message}`, 4000);
+    return;
+  }
   let recorder;
   try {
     recorder = new MediaRecorder(previewRecordStream, {
@@ -5753,23 +5823,35 @@ function startVideoRecording() {
   const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.(scene|mctool)$/i, '');
   const outFilename = `${baseName}_组装动画.${fmt.ext}`;
 
+  const localStream = previewRecordStream;
   recorder.ondataavailable = (ev) => {
+    if (sessionId !== previewRecordSessionId) return;
     if (ev.data && ev.data.size > 0) previewRecordChunks.push(ev.data);
   };
   recorder.onstop = () => {
+    if (sessionId !== previewRecordSessionId) {
+      localStream?.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    const isStale = currentPayload !== startPayload || !previewMode;
     const wasCancelled = previewRecordCancelRequested;
     const chunks = previewRecordChunks.slice();
     const mime = previewRecordFormat?.mimeType || 'video/webm';
-    cleanupVideoRecordingState();
-    if (!wasCancelled && chunks.length > 0) {
+    cleanupVideoRecordingState({ restoreScene: !isStale });
+    if (!wasCancelled && !isStale && chunks.length > 0) {
       const blob = new Blob(chunks, { type: mime });
       downloadBlob(blob, outFilename);
       showToast(`已导出组装视频：${outFilename}`);
     }
   };
   recorder.onerror = () => {
+    if (sessionId !== previewRecordSessionId) {
+      localStream?.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    const isStale = currentPayload !== startPayload || !previewMode;
     previewRecordCancelRequested = true;
-    cleanupVideoRecordingState();
+    cleanupVideoRecordingState({ restoreScene: !isStale });
     showToast('录制过程中发生错误，已自动恢复', 3800);
   };
 
@@ -5800,10 +5882,6 @@ function startVideoRecording() {
 }
 
 function stopPreviewPlayback(resetTransforms = true) {
-  if (previewPlayTimer) {
-    clearInterval(previewPlayTimer);
-    previewPlayTimer = null;
-  }
   if (previewAnimMode === 'recording') {
     finishVideoRecording(true);
     return;
@@ -5966,7 +6044,7 @@ function renderPreviewInspector() {
 
   const warningsHtml = assemblyPlan.warnings.length
     ? `<div class="kv-section"><div class="kv-title">装配预警 (${assemblyPlan.warnings.length})</div>${assemblyPlan.warnings
-        .map((w) => `<div class="conflict-item error">${w}</div>`)
+        .map((w) => `<div class="conflict-item error">${escHtml(w)}</div>`)
         .join('')}</div>`
     : '';
 
@@ -5976,16 +6054,16 @@ function renderPreviewInspector() {
       const isCur = idx === previewStepIdx;
       const isDone = idx < previewStepIdx;
       const hwChips = (st.hardware || [])
-        .map((h) => `<span class="step-hw-chip">${h.name} ×${h.qty}</span>`)
+        .map((h) => `<span class="step-hw-chip">${escHtml(h.name)} ×${escHtml(h.qty)}</span>`)
         .join('');
       const notesHtml = (st.constraint_notes || []).length
-        ? `<div class="step-note">⚠ ${st.constraint_notes.slice(0, 2).join('；')}</div>`
+        ? `<div class="step-note">⚠ ${escHtml(st.constraint_notes.slice(0, 2).join('；'))}</div>`
         : '';
       const looseIds = Array.isArray(st.loose_new_profile_ids) ? st.loose_new_profile_ids : (st.new_profile_ids || st.profile_ids);
       const lockedCam = assemblyOverrides?.step_cameras?.[st.id];
       const profListHtml = isCur
         ? `<div class="step-cam-row" style="margin-top:6px">
-            <button type="button" class="step-mini-btn${lockedCam ? ' active' : ''}" data-lock-cam="${st.id}" style="width:100%;padding:4px 8px">
+            <button type="button" class="step-mini-btn${lockedCam ? ' active' : ''}" data-lock-cam="${escHtml(st.id)}" style="width:100%;padding:4px 8px">
               ${lockedCam ? '已锁定说明书视角 · 点击重置' : '设为本步说明书视角'}
             </button>
           </div>
@@ -5996,10 +6074,10 @@ function renderPreviewInspector() {
                   const p = getProfileById(pid);
                   const lenStr = p ? `${Math.round(p.length_mm)}mm` : '';
                   return `<div class="step-profile-row">
-                    <span>#${pid} (${lenStr})</span>
+                    <span>#${escHtml(pid)} (${escHtml(lenStr)})</span>
                     <span class="step-move-btns">
-                      <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                      <button type="button" class="step-mini-btn" data-move-pid="${pid}" data-move-dir="1" ${idx === totalSteps - 1 ? 'disabled' : ''}>↓</button>
+                      <button type="button" class="step-mini-btn" data-move-pid="${escHtml(pid)}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                      <button type="button" class="step-mini-btn" data-move-pid="${escHtml(pid)}" data-move-dir="1" ${idx === totalSteps - 1 ? 'disabled' : ''}>↓</button>
                     </span>
                   </div>`;
                 })
@@ -6009,7 +6087,7 @@ function renderPreviewInspector() {
         ? '<span class="step-kind-pill merge">总装合拢</span>'
         : '<span class="step-kind-pill sub">独立半成品</span>';
       const mergeLine = (st.step_kind === 'merge' && st.merged_subassemblies?.length)
-        ? `<div class="step-merge-info">合入：${st.merged_subassemblies.join(' + ')}</div>`
+        ? `<div class="step-merge-info">合入：${escHtml(st.merged_subassemblies.join(' + '))}</div>`
         : '';
       const countText = (st.step_kind === 'merge' && st.merged_subassemblies?.length && looseIds.length === 0)
         ? '无新增散件'
@@ -6017,11 +6095,11 @@ function renderPreviewInspector() {
       return `<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}${st.has_cycle_warning ? ' has-cycle' : ''}" data-goto-step="${idx}">
         <div class="step-card-head">
           <div class="step-card-title-wrap">
-            <span class="step-badge">${st.step_index}</span>
+            <span class="step-badge">${escHtml(st.step_index)}</span>
             ${kindTag}
-            <span class="step-card-title" title="${st.title}">${st.title}</span>
+            <span class="step-card-title" title="${escHtml(st.title)}">${escHtml(st.title)}</span>
           </div>
-          <button type="button" class="step-mini-btn" data-rename-step="${st.id}" title="重命名此步骤">✎</button>
+          <button type="button" class="step-mini-btn" data-rename-step="${escHtml(st.id)}" title="重命名此步骤">✎</button>
         </div>
         ${mergeLine}
         <div class="step-card-meta">
@@ -6068,6 +6146,7 @@ function renderPreviewInspector() {
         span_axis_mode: nextMode,
         profile_step_map: {},
         step_titles: {},
+        step_cameras: {},
       };
       previewStepIdx = 0;
       recomputeAssemblyPlan(false);
@@ -6080,7 +6159,7 @@ function renderPreviewInspector() {
 
   document.getElementById('btnResetAssemblyOrder')?.addEventListener('click', () => {
     pushHistory();
-    assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {} };
+    assemblyOverrides = { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
     previewStepIdx = 0;
     recomputeAssemblyPlan(false);
     updateProfileMaterials();
@@ -6105,7 +6184,7 @@ function renderPreviewInspector() {
       if (next === null) return;
       const trimmed = next.trim();
       pushHistory();
-      assemblyOverrides = assemblyOverrides || { profile_step_map: {}, step_titles: {} };
+      assemblyOverrides = assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
       assemblyOverrides.step_titles = assemblyOverrides.step_titles || {};
       if (trimmed) assemblyOverrides.step_titles[stepId] = trimmed;
       else delete assemblyOverrides.step_titles[stepId];
@@ -6490,13 +6569,16 @@ if (btnRefreshManual) btnRefreshManual.addEventListener('click', () => {
 });
 if (btnExportManualPng) {
   btnExportManualPng.addEventListener('click', async () => {
-    if (!lastManualPages.length) return;
-    const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.scene$/i, '');
+    if (!lastManualPages.length || btnExportManualPng.disabled) return;
+    btnExportManualPng.disabled = true;
+    const baseName = (currentPayload?.summary?.source_file || 'assembly').replace(/\.(scene|mctool)$/i, '');
     try {
       await exportManualPagesToPng(lastManualPages, `${baseName}_组装说明书`, 2.0);
       showToast(`已导出 ${lastManualPages.length} 页高清 PNG`);
     } catch (err) {
-      alert(`导出 PNG 失败: ${err.message}`);
+      showToast(`导出说明书 PNG 失败: ${err.message}`, 3800);
+    } finally {
+      btnExportManualPng.disabled = false;
     }
   });
 }

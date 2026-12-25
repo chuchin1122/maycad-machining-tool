@@ -11,7 +11,7 @@
 
 const PAGE_W = 794;
 const PAGE_H = 1123;
-const FONT_FAMILY = "'Microsoft YaHei', 'SimHei', 'PingFang SC', sans-serif";
+const FONT_FAMILY = "'Noto Sans SC', 'Microsoft YaHei', 'SimHei', 'PingFang SC', sans-serif";
 const FACE_ORDER = ['A', 'B', 'C', 'D'];
 
 import {
@@ -770,6 +770,16 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   svg += `<line x1="${splitX}" y1="88" x2="${splitX}" y2="${PAGE_H - 52}" stroke="#cbd5e1" stroke-width="1.2"/>`;
 
   // Left Column: Cut List
+  const allHw = [
+    ...derivedHw.map((h) => ({ name: h.name, spec: h.spec, expr: h.display_expr, unit: h.unit || '个' })),
+    ...extraHw
+      .filter((it) => Number(it.total_qty || 0) > 0 || Number(it.per_set_qty || it.qty || 0) > 0)
+      .map((it) => ({ name: it.name, spec: it.spec, expr: it.display_expr, unit: it.unit || '个' })),
+  ];
+  const maxHwY = frameImageDataUrl ? fy - 180 : fy - 30;
+  const minHwReserve = allHw.length > 0 ? Math.min(allHw.length, 3) * 21 + 58 : 74;
+  const maxCutY = Math.max(220, maxHwY - minHwReserve);
+
   const cutGroups = buildCutGroupsBySpec(cutSummary, finish, nameOverrides);
   let ly = 116;
   svg += `<text x="34" y="${ly}" font-size="14" font-weight="700" fill="#0f172a">一、型材下料（单位：${unit}）</text>`;
@@ -785,7 +795,14 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
     const rowStep = compactCut ? 18 : 21;
     const rowFontSize = compactCut ? 12.5 : 13.5;
 
-    cutGroups.forEach((cg, cgIdx) => {
+    let cutTruncatedCount = 0;
+    let totalRenderedCutRows = 0;
+    for (let cgIdx = 0; cgIdx < cutGroups.length; cgIdx++) {
+      const cg = cutGroups[cgIdx];
+      if (ly + 42 > maxCutY) {
+        cutTruncatedCount = cutSummary.length - totalRenderedCutRows;
+        break;
+      }
       if (cgIdx > 0) ly += compactCut ? 8 : 12;
       svg += `<rect x="34" y="${ly - 11}" width="2.5" height="14" fill="#334155"/>`;
       svg += `<text x="41" y="${ly}" font-size="${rowFontSize + 1.5}" font-weight="700" fill="#0f172a">${esc(cg.title)}</text>`;
@@ -794,11 +811,24 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
       svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#e2e8f0" stroke-width="0.9"/>`;
       ly += rowStep - 2;
 
+      let groupCutStop = false;
       for (const row of cg.rows) {
+        if (ly > maxCutY) {
+          cutTruncatedCount = cutSummary.length - totalRenderedCutRows;
+          groupCutStop = true;
+          break;
+        }
         svg += `<text x="41" y="${ly}" font-size="${rowFontSize}" font-weight="600" fill="#0f172a">${esc(fmtLength(row.length_mm, unit))} = ${esc(row.display_expr)}</text>`;
         ly += rowStep;
+        totalRenderedCutRows += 1;
       }
-    });
+      if (groupCutStop) break;
+    }
+
+    if (cutTruncatedCount > 0) {
+      svg += `<text x="41" y="${ly}" font-size="11" font-weight="600" fill="#64748b">…… 其余 ${cutTruncatedCount} 项规格已省略</text>`;
+      ly += 16;
+    }
 
     let grandQty = 0;
     let grandMeters = 0;
@@ -821,19 +851,19 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   svg += `<line x1="34" y1="${ly}" x2="${splitX - 18}" y2="${ly}" stroke="#94a3b8" stroke-width="1"/>`;
   ly += 22;
 
-  const allHw = [
-    ...derivedHw.map((h) => ({ name: h.name, spec: h.spec, expr: h.display_expr, unit: h.unit || '个' })),
-    ...extraHw
-      .filter((it) => Number(it.total_qty || 0) > 0 || Number(it.per_set_qty || it.qty || 0) > 0)
-      .map((it) => ({ name: it.name, spec: it.spec, expr: it.display_expr, unit: it.unit || '个' })),
-  ];
-  const maxHwY = frameImageDataUrl ? fy - 180 : fy - 30;
   if (allHw.length === 0) {
     svg += `<text x="36" y="${ly}" font-size="12" fill="#64748b">暂无配件记录</text>`;
     ly += 20;
   } else {
-    for (const h of allHw) {
-      if (ly > maxHwY) break;
+    for (let hi = 0; hi < allHw.length; hi++) {
+      const h = allHw[hi];
+      const hasMoreAfter = hi < allHw.length - 1;
+      if (ly > maxHwY || (hasMoreAfter && ly + 21 > maxHwY)) {
+        const restCount = allHw.length - hi;
+        svg += `<text x="36" y="${ly}" font-size="11.5" font-weight="600" fill="#64748b">…… 其余 ${restCount} 项请见订单与配件清单</text>`;
+        ly += 18;
+        break;
+      }
       const label = h.spec ? `${h.name}(${h.spec})` : h.name;
       svg += `<text x="36" y="${ly}" font-size="12.5" fill="#1e293b">${esc(label)}</text>`;
       svg += `<text x="${splitX - 18}" y="${ly}" text-anchor="end" font-size="12.5" font-weight="700" fill="#0f172a">${esc(h.expr)} ${esc(h.unit)}</text>`;
@@ -915,16 +945,13 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   return pages;
 }
 
-export function buildSheetSvgString(compiled, boundsMm, unit = 'cm', frameImageDataUrl = '') {
-  return buildSheetSvgPages(compiled, boundsMm, unit, frameImageDataUrl)[0];
-}
-
 /**
  * Export the pure SVG string directly to a crisp 2x/3x PNG download via offscreen canvas.
  */
 export async function exportSvgStringToPng(svgString, filename = '开料加工单.png', scale = 2.5) {
   const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
+  let canvas = null;
   try {
     const img = new Image();
     img.decoding = 'async';
@@ -933,7 +960,7 @@ export async function exportSvgStringToPng(svgString, filename = '开料加工�
       img.onerror = () => reject(new Error('SVG 渲染到图片失败'));
       img.src = url;
     });
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = Math.round(PAGE_W * scale);
     canvas.height = Math.round(PAGE_H * scale);
     const ctx = canvas.getContext('2d');
@@ -941,12 +968,20 @@ export async function exportSvgStringToPng(svgString, filename = '开料加工�
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-    const pngUrl = canvas.toDataURL('image/png');
-    const a = document.createElement('a');
-    a.href = pngUrl;
-    a.download = filename;
-    a.click();
+    const outBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (outBlob) {
+      const pngUrl = URL.createObjectURL(outBlob);
+      const a = document.createElement('a');
+      a.href = pngUrl;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(pngUrl), 1200);
+    }
   } finally {
     URL.revokeObjectURL(url);
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 }

@@ -13,7 +13,7 @@ import {
 
 const PAGE_W = 794;
 const PAGE_H = 1123;
-const FONT_STACK = "'Microsoft YaHei', 'PingFang SC', 'SimHei', sans-serif";
+const FONT_STACK = "'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'SimHei', sans-serif";
 
 function esc(str) {
   return String(str ?? '')
@@ -357,7 +357,7 @@ function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBa
   const imgW = PAGE_W - 72;
   p1 += `<rect x="${imgX}" y="${imgY}" width="${imgW}" height="${imgH}" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>`;
   if (overviewImgUrl) {
-    p1 += `<image href="${overviewImgUrl}" x="${imgX + 10}" y="${imgY + 10}" width="${imgW - 20}" height="${imgH - 20}" preserveAspectRatio="xMidYMid meet"/>`;
+    p1 += `<image href="${esc(overviewImgUrl)}" x="${imgX + 10}" y="${imgY + 10}" width="${imgW - 20}" height="${imgH - 20}" preserveAspectRatio="xMidYMid meet"/>`;
   } else {
     p1 += `<text x="${imgX + imgW / 2}" y="${imgY + imgH / 2}" text-anchor="middle" font-size="14" fill="#94a3b8">整机完成态 3D 视图</text>`;
   }
@@ -445,7 +445,7 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
   const imgH = cardH - headerH - 24;
   s += `<rect x="${imgX}" y="${imgY}" width="${imgW}" height="${imgH}" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>`;
   if (snapshot?.dataUrl) {
-    s += `<image href="${snapshot.dataUrl}" x="${imgX + 4}" y="${imgY + 4}" width="${imgW - 8}" height="${imgH - 8}" preserveAspectRatio="xMidYMid meet"/>`;
+    s += `<image href="${esc(snapshot.dataUrl)}" x="${imgX + 4}" y="${imgY + 4}" width="${imgW - 8}" height="${imgH - 8}" preserveAspectRatio="xMidYMid meet"/>`;
   } else {
     s += `<text x="${imgX + imgW / 2}" y="${imgY + imgH / 2}" text-anchor="middle" font-size="13" fill="#94a3b8">步骤 ${step.step_index} 3D 示意图</text>`;
   }
@@ -530,8 +530,14 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     s += `<text x="${sideX + sideW / 2}" y="${py + 39}" text-anchor="middle" font-size="9.5" fill="#64748b">直接使用已装半成品锁紧</text>`;
   } else {
     const stepRowH = Math.min(44, Math.max(26, Math.floor((maxPy - py) / stepParts.length)));
-    for (const sp of stepParts) {
-      if (py + stepRowH > maxPy + 16) break;
+    for (let si = 0; si < stepParts.length; si++) {
+      const sp = stepParts[si];
+      const hasMoreAfter = si < stepParts.length - 1;
+      if (py + stepRowH > maxPy + 16 || (hasMoreAfter && py + stepRowH + 16 > maxPy + 16)) {
+        const restCount = stepParts.length - si;
+        s += `<text x="${sideX + 10}" y="${py + 10}" font-size="9.5" font-weight="600" fill="#64748b">…… 其余 ${restCount} 项请见封面总表</text>`;
+        break;
+      }
       const midY = py + stepRowH * 0.35;
       s += renderPartBadgeSvg(sideX + 19, midY, sp.part_no, 9, '#1e3a8a', '#1e3a8a', '#ffffff');
       s += `<text x="${sideX + 34}" y="${midY}" dominant-baseline="central" font-size="11.5" font-weight="700" fill="#0f172a">${Math.round(sp.length_mm)} mm</text>`;
