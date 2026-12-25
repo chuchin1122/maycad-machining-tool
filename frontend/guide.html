@@ -4,17 +4,20 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>铝型材安装说明书库</title>
-  <meta name="theme-color" content="#1e2228" />
+  <meta name="theme-color" content="#f4f6f9" />
   <script>
     (function () {
       try {
         var t = localStorage.getItem('maycad-theme');
-        if (t === 'light') {
+        if (t !== 'dark') {
           document.documentElement.dataset.theme = 'light';
+        } else {
           var m = document.querySelector('meta[name="theme-color"]');
-          if (m) m.setAttribute('content', '#f4f6f9');
+          if (m) m.setAttribute('content', '#1e2228');
         }
-      } catch (e) {}
+      } catch (e) {
+        document.documentElement.dataset.theme = 'light';
+      }
     })();
   </script>
   <style>
@@ -701,6 +704,51 @@
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
     }
+
+    /* PWA Window Controls Overlay (WCO) 标题栏融合适配 */
+    @media (display-mode: window-controls-overlay) {
+      .dir-header {
+        min-height: env(titlebar-area-height, 0px);
+        padding-top: max(16px, env(titlebar-area-y, 0px));
+        padding-left: env(titlebar-area-x, 0px);
+        padding-right: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) - 4px));
+        -webkit-app-region: drag;
+        app-region: drag;
+      }
+      .dir-header button,
+      .dir-header a,
+      .dir-header .header-actions,
+      .dir-header .theme-toggle-btn {
+        -webkit-app-region: no-drag;
+        app-region: no-drag;
+      }
+      .detail-nav.sticky-bar {
+        min-height: env(titlebar-area-height, 0px);
+        padding-left: max(16px, calc(env(titlebar-area-x, 0px) + 16px));
+        padding-right: max(16px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 12px));
+        -webkit-app-region: drag;
+        app-region: drag;
+      }
+      .detail-nav.sticky-bar button,
+      .detail-nav.sticky-bar a,
+      .detail-nav.sticky-bar .header-actions,
+      .detail-nav.sticky-bar .theme-toggle-btn {
+        -webkit-app-region: no-drag;
+        app-region: no-drag;
+      }
+      .dir-controls.sticky-bar {
+        top: env(titlebar-area-height, 0px);
+        padding-left: max(16px, calc(env(titlebar-area-x, 0px) + 16px));
+        padding-right: max(16px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 12px));
+      }
+    }
+    @media (display-mode: window-controls-overlay) and (max-width: 768px) {
+      .detail-nav.sticky-bar,
+      .dir-controls.sticky-bar {
+        padding-left: max(12px, calc(env(titlebar-area-x, 0px) + 12px));
+        padding-right: max(12px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 10px));
+      }
+    }
   </style>
 </head>
 <body>
@@ -1121,7 +1169,7 @@
       });
     });
     window.addEventListener('storage', (e) => {
-      if (e.key === THEME_KEY) applyTheme(e.newValue === 'light' ? 'light' : 'dark');
+      if (e.key === THEME_KEY) applyTheme(e.newValue === 'dark' ? 'dark' : 'light');
     });
 
     // Boot

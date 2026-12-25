@@ -2383,6 +2383,64 @@ html[data-theme="light"] .mig-detail-box [style*="251, 191, 36"] { color: #b4530
 html[data-theme="light"] .mig-detail-box [style*="#34d399"],
 html[data-theme="light"] .mig-detail-box [style*="52, 211, 153"] { color: #047857 !important; }
 
+/* =========================================================================
+   PWA Window Controls Overlay (WCO) 标题栏融合适配（必须位于 @media print 之前）
+   仅在桌面 PWA WCO 窗口内生效，普通浏览器标签页与 standalone 完全不受影响。
+   ========================================================================= */
+@media (display-mode: window-controls-overlay) {
+  .toolbar {
+    min-height: max(46px, env(titlebar-area-height, 0px));
+    padding-left: max(14px, calc(env(titlebar-area-x, 0px) + 14px));
+    padding-right: max(14px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 12px));
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+  .toolbar button,
+  .toolbar select,
+  .toolbar input,
+  .toolbar a,
+  .toolbar label,
+  .toolbar .dropdown,
+  .toolbar .dropdown-menu,
+  .toolbar .theme-toggle-btn {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
+
+@media (display-mode: window-controls-overlay) and (min-width: 1800px) {
+  .toolbar {
+    min-height: max(52px, env(titlebar-area-height, 0px));
+  }
+}
+
+@media (display-mode: window-controls-overlay) and (max-width: 1600px) {
+  .toolbar { gap: 5px; }
+  .toolbar .btn { padding: 5px 8px; font-size: 12.5px; }
+  .brand { font-size: 14px; margin-right: 6px; }
+  .dropdown-trigger { min-width: 145px; max-width: 195px; }
+}
+
+@media (display-mode: window-controls-overlay) and (max-width: 1480px) {
+  .toolbar .status-text { display: none; }
+}
+
+@media (display-mode: window-controls-overlay) and (max-width: 768px) {
+  .mobile-topbar {
+    min-height: max(48px, env(titlebar-area-height, 0px));
+    padding-left: max(10px, calc(env(titlebar-area-x, 0px) + 10px));
+    padding-right: max(10px, calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100%) + 10px));
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+  .mobile-topbar button,
+  .mobile-topbar a,
+  .mobile-topbar .theme-toggle-btn {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
+
 @media print {
   html, body {
     margin: 0 !important;
