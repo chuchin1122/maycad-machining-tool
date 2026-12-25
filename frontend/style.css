@@ -98,7 +98,7 @@ html, body {
   background: var(--panel-bg);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .brand {
@@ -121,7 +121,14 @@ html, body {
   flex-shrink: 0;
 }
 
-.toolbar-group { display: flex; align-items: center; gap: 5px; }
+.toolbar-group { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.toolbar > .toolbar-group:has(#recentDropdown) { flex: 0 1 auto; min-width: 0; }
+.toolbar .btn,
+.toolbar .brand,
+.toolbar .toolbar-divider,
+.toolbar #themeToggleBtn { flex-shrink: 0; }
+#recentDropdown { flex: 0 1 210px; min-width: 110px; }
+#recentDropdown .dropdown-trigger { width: 100%; min-width: 0; max-width: 210px; }
 .toolbar-divider {
   width: 1px;
   height: 18px;
@@ -1676,48 +1683,15 @@ html[data-theme="light"] .theme-toggle-btn .icon-moon { display: block; }
   }
 }
 
-.project-dd-trigger,
-.docs-dd-trigger {
+.project-dd-trigger {
   max-width: none;
   min-width: auto;
   justify-content: center;
-}
-#docsDropdown:has(#btnAssemblyMode.active) .docs-dd-trigger,
-.docs-dd-trigger[aria-expanded="true"] {
-  background: var(--accent-tint);
-  border-color: var(--accent-line);
-  color: var(--accent-text);
-  font-weight: 600;
 }
 .dropdown-menu-right {
   left: auto;
   right: 0;
   min-width: 196px;
-}
-.docs-dd-menu {
-  min-width: 156px;
-}
-.docs-dd-menu .dd-action {
-  display: flex;
-  align-items: center;
-  text-decoration: none;
-  border-radius: 0;
-  background: transparent;
-  border: none;
-  color: var(--text);
-}
-.docs-dd-menu .dd-action:hover {
-  background: var(--accent-tint);
-  color: var(--accent-text-strong);
-}
-.docs-dd-menu .dd-action.active {
-  background: var(--accent-tint);
-  color: var(--accent-text);
-  font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--accent-line);
-}
-html[data-theme="light"] .docs-dd-menu .dd-action.active {
-  color: #1d4ed8;
 }
 .dd-action {
   width: 100%;
@@ -2035,11 +2009,12 @@ html[data-theme="light"] .docs-dd-menu .dd-action.active {
   .toolbar { padding: 6px 10px; gap: 5px; }
   .toolbar .toolbar-group { gap: 4px; }
   .toolbar .toolbar-divider { margin: 0 1px; }
-  .toolbar .btn { padding: 5px 8px; font-size: 12.5px; }
+  .toolbar .btn { padding: 5px 7px; font-size: 12px; }
   .toolbar .badge { display: none; }
   .brand { font-size: 14px; margin-right: 4px; }
-  .dropdown-trigger { min-width: 150px; max-width: 210px; }
-  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
+  #recentDropdown { flex: 0 1 170px; min-width: 96px; }
+  #recentDropdown .dropdown-trigger { max-width: 170px; }
+  .project-dd-trigger { min-width: auto; max-width: none; }
   .brush-bar { padding: 5px 10px; gap: 5px; }
   .brush-btn { padding: 3px 10px; font-size: 12.5px; }
 }
@@ -2047,8 +2022,9 @@ html[data-theme="light"] .docs-dd-menu .dd-action.active {
 @media (min-width: 769px) and (max-width: 1480px) {
   .toolbar .brand-sub { display: none; }
   .toolbar .btn { padding: 5px 7px; font-size: 12px; }
-  .dropdown-trigger { min-width: 140px; max-width: 195px; }
-  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
+  #recentDropdown { flex: 0 1 155px; min-width: 96px; }
+  #recentDropdown .dropdown-trigger { max-width: 155px; }
+  .project-dd-trigger { min-width: auto; max-width: none; }
 }
 
 @media (min-width: 1800px) {
@@ -2460,21 +2436,84 @@ html[data-theme="light"] .mig-detail-box [style*="52, 211, 153"] { color: #04785
 }
 
 @media (display-mode: window-controls-overlay) and (max-width: 1680px) {
-  .toolbar { gap: 5px; }
+  .toolbar { gap: 4px; }
   .toolbar .toolbar-group { gap: 4px; }
   .toolbar .toolbar-divider { margin: 0 1px; }
   .toolbar .badge { display: none; }
-  .toolbar .btn { padding: 5px 8px; font-size: 12.5px; }
+  .toolbar .btn { padding: 5px 7px; font-size: 12px; }
   .brand { font-size: 14px; margin-right: 4px; }
-  .dropdown-trigger { min-width: 145px; max-width: 195px; }
-  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
+  #recentDropdown { flex: 0 1 160px; min-width: 96px; }
+  #recentDropdown .dropdown-trigger { max-width: 160px; }
+  .project-dd-trigger { min-width: auto; max-width: none; }
 }
 
 @media (display-mode: window-controls-overlay) and (max-width: 1560px) {
   .toolbar .brand-sub { display: none; }
   .toolbar .btn { padding: 5px 7px; font-size: 12px; }
-  .dropdown-trigger { min-width: 135px; max-width: 180px; }
-  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
+  #recentDropdown { flex: 0 1 145px; min-width: 96px; }
+  #recentDropdown .dropdown-trigger { max-width: 145px; }
+  .project-dd-trigger { min-width: auto; max-width: none; }
+}
+
+/* =========================================================================
+   3D 视口左上角悬浮视图控制条（.viewport-controls，位于 @media print 之前）
+   移动端 <=768px 已有 #mBtnResetView / #mBtnToggleXray / #mBtnToggleJoints 故隐藏。
+   ========================================================================= */
+.viewport-controls {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(20, 24, 31, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: var(--shadow-bar), var(--hl-top);
+}
+.viewport-controls .btn {
+  min-height: 26px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.viewport-controls .btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.viewport-controls .toggle-btn.active {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+.viewport:has(.assembly-bar:not(.hidden)) .viewport-controls {
+  top: 58px;
+}
+html[data-theme="light"] .viewport-controls {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .viewport-controls .btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+html[data-theme="light"] .viewport-controls .toggle-btn.active {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+@media (min-width: 1800px) {
+  .viewport-controls .btn { min-height: 28px; padding: 4px 12px; font-size: 12.5px; }
+}
+@media (max-width: 768px) {
+  .viewport-controls { display: none !important; }
 }
 
 /* =========================================================================
@@ -2567,7 +2606,8 @@ html[data-theme="light"] .app-statusbar .hint-bar {
 }
 
 @media print {
-  .app-statusbar { display: none !important; }
+  .app-statusbar,
+  .viewport-controls { display: none !important; }
   html, body {
     margin: 0 !important;
     padding: 0 !important;

@@ -52,12 +52,6 @@
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
-        <button id="btnResetView" class="btn">重置视角</button>
-        <button id="btnToggleXray" class="btn toggle-btn">半透明: 关</button>
-        <button id="btnToggleJoints" class="btn toggle-btn active">节点: 显示</button>
-      </div>
-      <span class="toolbar-divider" aria-hidden="true"></span>
-      <div class="toolbar-group">
         <button id="btnUndo" class="btn" disabled title="撤销 (Ctrl+Z)">撤销</button>
         <button id="btnRedo" class="btn" disabled title="恢复 (Ctrl+Y)">恢复</button>
       </div>
@@ -65,18 +59,10 @@
       <div class="toolbar-group">
         <button id="btnBomModal" class="btn">订单与配件</button>
         <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
+        <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
         <button id="btnPreviewMode" class="btn mode-btn">组装预演</button>
-        <div id="docsDropdown" class="dropdown">
-          <button id="docsDropdownBtn" class="btn dropdown-trigger docs-dd-trigger" type="button" aria-haspopup="true" aria-expanded="false">
-            <span>图纸与说明</span>
-            <span class="dropdown-caret">▾</span>
-          </button>
-          <div id="docsDropdownMenu" class="dropdown-menu dropdown-menu-right docs-dd-menu hidden">
-            <button id="btnAssemblyMode" class="dd-item dd-action mode-btn" type="button">尺寸标识图</button>
-            <button id="btnManualModal" class="dd-item dd-action mode-btn" type="button">组装说明书</button>
-            <a id="btnGuideLibrary" class="dd-item dd-action btn-guide-link" href="./guide.html" target="_blank" rel="noopener" title="在新标签页打开安装说明书库（不影响当前 3D 图纸）">说明书库</a>
-          </div>
-        </div>
+        <button id="btnManualModal" class="btn mode-btn">组装说明书</button>
+        <a id="btnGuideLibrary" class="btn btn-guide-link" href="./guide.html" target="_blank" rel="noopener" title="在新标签页打开安装说明书库（不影响当前 3D 图纸）">说明书库</a>
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
@@ -138,6 +124,11 @@
     <!-- Main workspace -->
     <div class="main-area">
       <div id="viewport" class="viewport">
+        <div class="viewport-controls" role="toolbar" aria-label="3D 视图控制">
+          <button id="btnResetView" class="btn" type="button">重置视角</button>
+          <button id="btnToggleXray" class="btn toggle-btn" type="button">半透明: 关</button>
+          <button id="btnToggleJoints" class="btn toggle-btn active" type="button">节点: 显示</button>
+        </div>
         <canvas id="assemblyLabelCanvas" class="assembly-label-canvas hidden"></canvas>
         <div id="assemblyBar" class="assembly-bar hidden">
           <span class="assembly-title">尺寸标识图</span>
@@ -501,37 +492,6 @@
       window.addEventListener('storage', function (e) {
         if (e.key === KEY) applyTheme(e.newValue === 'dark' ? 'dark' : 'light');
       });
-
-      // Docs dropdown ("图纸与说明 ▾") — keeps original DOM IDs & app.js listeners untouched
-      var docsDD = document.getElementById('docsDropdown');
-      var docsBtn = document.getElementById('docsDropdownBtn');
-      var docsMenu = document.getElementById('docsDropdownMenu');
-      function closeDocsMenu() {
-        if (!docsMenu) return;
-        docsMenu.classList.add('hidden');
-        if (docsBtn) docsBtn.setAttribute('aria-expanded', 'false');
-      }
-      if (docsBtn && docsMenu) {
-        docsBtn.addEventListener('click', function (e) {
-          e.stopPropagation();
-          var projectMenu = document.getElementById('projectDropdownMenu');
-          var recentMenu = document.getElementById('recentDropdownMenu');
-          if (projectMenu) projectMenu.classList.add('hidden');
-          if (recentMenu) recentMenu.classList.add('hidden');
-          var willOpen = docsMenu.classList.contains('hidden');
-          docsMenu.classList.toggle('hidden', !willOpen);
-          docsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        });
-        docsMenu.addEventListener('click', function (e) {
-          if (e.target.closest('button, a')) closeDocsMenu();
-        });
-        document.addEventListener('click', function (e) {
-          if (docsDD && !docsDD.contains(e.target)) closeDocsMenu();
-        }, true);
-        window.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape') closeDocsMenu();
-        });
-      }
 
       // Sync #statusText tooltip with full text for long filenames / messages
       var statusEl = document.getElementById('statusText');
