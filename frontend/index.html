@@ -58,7 +58,7 @@
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
         <button id="btnBomModal" class="btn">订单与配件</button>
-        <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
+        <button id="btnSheetModal" class="btn">开料加工单</button>
         <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
         <button id="btnPreviewMode" class="btn mode-btn">组装预演</button>
         <button id="btnManualModal" class="btn mode-btn">组装说明书</button>
@@ -247,7 +247,7 @@
     <div class="modal-card modal-wide modal-bom">
       <div class="modal-header">
         <span>订单信息、派生五金与自定义配件</span>
-        <button id="btnCloseBom" class="btn-link" type="button">关闭</button>
+        <button id="btnCloseBom" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div id="bomModalBody" class="modal-body"></div>
       <div class="modal-footer">
@@ -268,9 +268,8 @@
         <div class="toolbar-group">
           <button id="btnToggleSheetUnit" class="btn">单位: cm</button>
           <button id="btnExportPng" class="btn">导出 PNG</button>
-          <button id="btnExportExcel" class="btn">导出 Excel</button>
           <button id="btnPrintSheet" class="btn btn-primary">打印 / 导出 PDF</button>
-          <button id="btnCloseSheet" class="btn-link">关闭</button>
+          <button id="btnCloseSheet" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
         </div>
       </div>
       <div id="sheetPreviewHost" class="sheet-preview-host"></div>
@@ -286,7 +285,7 @@
           <button id="btnRefreshManual" class="btn" type="button">刷新视图</button>
           <button id="btnExportManualPng" class="btn" type="button">导出高清 PNG</button>
           <button id="btnPrintManual" class="btn btn-primary" type="button">打印 / 导出 PDF</button>
-          <button id="btnCloseManual" class="btn-link" type="button">关闭</button>
+          <button id="btnCloseManual" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
         </div>
       </div>
       <div id="manualQrNotice" class="manual-qr-notice hidden">
@@ -304,7 +303,7 @@
           <span id="guideModalBadge" class="guide-modal-badge">A</span>
           <span id="guideModalTitle">长螺丝沉头孔</span>
         </div>
-        <button id="btnCloseGuideVideo" class="btn-link" type="button">关闭</button>
+        <button id="btnCloseGuideVideo" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div class="guide-video-body">
         <div class="guide-video-stage">
@@ -327,7 +326,7 @@
     <div class="modal-card modal-compact">
       <div class="modal-header">
         <span>保存单文件工程（.mctool）</span>
-        <button id="btnCloseSaveMctool" class="btn-link" type="button">关闭</button>
+        <button id="btnCloseSaveMctool" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div class="modal-body-stack">
         <p class="modal-desc">将原始 <code>.scene</code>（无损保留 BOM 与换行符）及全部标注、组装步骤、名称覆写打包为单个 <code>.mctool</code> 文件。</p>
@@ -351,7 +350,7 @@
     <div class="modal-card modal-compact">
       <div class="modal-header">
         <span>改图同步完成</span>
-        <button id="btnCloseSceneUpdate" class="btn-link" type="button">关闭</button>
+        <button id="btnCloseSceneUpdate" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div id="sceneUpdateReportBody" class="modal-body-stack"></div>
       <div class="modal-actions-row" style="padding:0 16px 16px;">
@@ -369,7 +368,7 @@
           <button id="btnCopyAssemblyImg" class="btn btn-primary">复制图片</button>
           <button id="btnModalDownloadAssemblyPng" class="btn">下载 PNG</button>
           <button id="btnModalPrintAssembly" class="btn">打印 / 导出 PDF</button>
-          <button id="btnCloseAssemblyPreview" class="btn-link">关闭</button>
+          <button id="btnCloseAssemblyPreview" class="modal-close-btn" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
         </div>
       </div>
       <div class="assembly-preview-host">
@@ -383,7 +382,7 @@
     <div class="sheet-panel">
       <div class="sheet-header">
         <span>工具与工程</span>
-        <button class="btn-link" data-close-sheet="mobileMenuSheet" type="button">关闭</button>
+        <button class="modal-close-btn" data-close-sheet="mobileMenuSheet" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div class="sheet-body">
         <div class="sheet-group-title">文件与工程</div>
@@ -421,7 +420,7 @@
     <div class="sheet-panel">
       <div class="sheet-header">
         <span>出图与订单</span>
-        <button class="btn-link" data-close-sheet="mobileExportSheet" type="button">关闭</button>
+        <button class="modal-close-btn" data-close-sheet="mobileExportSheet" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div class="sheet-body">
         <div class="sheet-list">
@@ -440,7 +439,7 @@
     <div class="sheet-panel">
       <div class="sheet-header">
         <span>选择标注画笔</span>
-        <button class="btn-link" data-close-sheet="mobileBrushSheet" type="button">关闭</button>
+        <button class="modal-close-btn" data-close-sheet="mobileBrushSheet" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div class="sheet-body">
         <div id="mobileBrushList" class="sheet-list"></div>
@@ -453,7 +452,7 @@
     <div class="sheet-panel sheet-panel-tall">
       <div class="sheet-header">
         <span>最近打开与内置样本</span>
-        <button class="btn-link" data-close-sheet="recentFilesModal" type="button">关闭</button>
+        <button class="modal-close-btn" data-close-sheet="recentFilesModal" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
       </div>
       <div id="recentFilesModalBody" class="sheet-body sheet-body-scroll"></div>
     </div>

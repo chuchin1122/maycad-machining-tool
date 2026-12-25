@@ -1,3 +1,13 @@
+/* 本地离线精简子集可变字体：Noto Sans SC (wght 400–700，4196 字符，976.0 KB，零 CDN) */
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("./vendor/fonts/NotoSansSC-VF-subset.woff2") format("woff2-variations"),
+       url("./vendor/fonts/NotoSansSC-VF-subset.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   /* —— 三层工业暗灰阶梯（方向 A：深色工业 CAD 精修） —— */
@@ -76,9 +86,13 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   font-size: 13px;
   overflow: hidden;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
 }
 
 .app-shell {
@@ -112,8 +126,12 @@ html, body {
 }
 
 .badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
-  padding: 2px 8px;
+  line-height: 1;
+  padding: 3px 8px;
   border-radius: 999px;
   background: rgba(59, 130, 246, 0.18);
   color: #93c5fd;
@@ -159,7 +177,7 @@ select:focus, input[type="number"]:focus, input[type="text"]:focus {
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
 }
 
-.btn { cursor: pointer; display: inline-flex; align-items: center; gap: 5px; text-decoration: none; white-space: nowrap; box-shadow: var(--hl-top); }
+.btn { cursor: pointer; display: inline-flex; align-items: center; justify-content: center; line-height: 1; gap: 5px; text-decoration: none; white-space: nowrap; box-shadow: var(--hl-top); }
 .btn-guide-link {
   background: rgba(255, 255, 255, 0.05);
   border-color: var(--border-hover);
@@ -335,6 +353,7 @@ html[data-theme="light"] .theme-toggle-btn .icon-moon { display: block; }
 .brush-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   min-height: 28px;
   background: var(--panel-bg);
@@ -343,6 +362,7 @@ html[data-theme="light"] .theme-toggle-btn .icon-moon { display: block; }
   border-radius: 999px;
   padding: 4px 12px;
   font-size: 13px;
+  line-height: 1;
   cursor: pointer;
   transition: background var(--ease), border-color var(--ease), color var(--ease), box-shadow var(--ease);
 }
@@ -2382,6 +2402,18 @@ html[data-theme="light"] .dd-action:hover { background: var(--accent-tint); colo
     border-top-color: rgba(15, 23, 42, 0.12);
     box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.16);
   }
+  html[data-theme="light"] .sheet-list-btn.active,
+  html[data-theme="light"] .sheet-action-btn.active {
+    background: rgba(37, 99, 235, 0.1);
+    border-color: #2563eb;
+    color: #1d4ed8;
+    font-weight: 600;
+  }
+  html[data-theme="light"] .sheet-body-scroll .dd-item.active {
+    background: rgba(37, 99, 235, 0.1);
+    color: #1d4ed8;
+    font-weight: 600;
+  }
   html[data-theme="light"] .drawer-backdrop { background: rgba(15, 23, 42, 0.3); }
   html[data-theme="light"] .inspector { box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.14); }
   html[data-theme="light"] .mobile-drawer-meta { color: #1d4ed8; }
@@ -2456,14 +2488,15 @@ html[data-theme="light"] .mig-detail-box [style*="52, 211, 153"] { color: #04785
 }
 
 /* =========================================================================
-   3D 视口左上角悬浮 CAD HUD 分段条（.viewport-controls，位于 @media print 之前）
+   3D 视口左下角常驻悬浮 CAD HUD 分段条（.viewport-controls，位于 @media print 之前）
    深色保持暗石板磨砂 HUD；浅色切为白色磨砂分段条 + 冷灰选中块 + #10b981 翡翠绿指示灯，
-   彻底拉开与上方圆药丸画笔栏（蓝色）的区分度。
+   彻底拉开与上方圆药丸画笔栏（蓝色）的区分度；打开「尺寸标识图」时位置纹丝不动。
    移动端 <=768px 已有 #mBtnResetView / #mBtnToggleXray / #mBtnToggleJoints 故隐藏。
    ========================================================================= */
 .viewport-controls {
   position: absolute;
-  top: 12px;
+  top: auto;
+  bottom: 12px;
   left: 12px;
   z-index: 15;
   display: inline-flex;
@@ -2479,6 +2512,9 @@ html[data-theme="light"] .mig-detail-box [style*="52, 211, 153"] { color: #04785
 }
 .viewport-controls .btn {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 24px;
   min-height: 24px;
   padding: 0 9px;
@@ -2587,9 +2623,6 @@ html[data-theme="light"] .viewport-controls .btn:focus-visible {
   outline-offset: 1px;
 }
 
-.viewport:has(.assembly-bar:not(.hidden)) .viewport-controls {
-  top: 58px;
-}
 @media (min-width: 1800px) {
   .viewport-controls .btn {
     height: 26px;
@@ -2689,6 +2722,142 @@ html[data-theme="light"] .app-statusbar .hint-bar {
     -webkit-app-region: no-drag;
     app-region: no-drag;
   }
+}
+
+/* =========================================================================
+   弹窗右上角统一图标型关闭按钮（.modal-close-btn，位于 @media print 之前）
+   尺寸 32x32px，与左侧主按钮拉开间距，双主题悬停呈柔和淡红警示反馈。
+   ========================================================================= */
+.modal-close-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--ease), border-color var(--ease), color var(--ease);
+}
+.modal-close-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+.modal-close-btn:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fca5a5;
+}
+.modal-close-btn:active {
+  background: rgba(239, 68, 68, 0.24);
+}
+.modal-header .toolbar-group .modal-close-btn {
+  margin-left: 10px;
+}
+.modal-header .toolbar-group .modal-close-btn::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+html[data-theme="light"] .modal-close-btn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: transparent;
+  color: #475569;
+}
+html[data-theme="light"] .modal-close-btn:hover {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.25);
+  color: #dc2626;
+}
+html[data-theme="light"] .modal-close-btn:active {
+  background: rgba(239, 68, 68, 0.14);
+}
+html[data-theme="light"] .modal-header .toolbar-group .modal-close-btn::before {
+  background: rgba(15, 23, 42, 0.12);
+}
+
+/* =========================================================================
+   主顶栏平级中性工具按钮五态规范（位于 @media print 之前）
+   蓝色在顶栏严格收敛为「打开文件」描边入口与「当前模式已启用」激活态，避免孤立实心蓝。
+   弹窗内部 .btn-primary（如「打印 / 导出 PDF」）不受影响。
+   ========================================================================= */
+.toolbar .btn {
+  border-radius: 6px;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.toolbar .btn:not(.btn-accent-outline):not(.active) {
+  background: var(--surface);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  box-shadow: none;
+}
+.toolbar .btn:not(.btn-accent-outline):not(.active):hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.toolbar .btn:not(.btn-accent-outline):not(.active):active:not(:disabled) {
+  background: var(--surface);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+.toolbar .btn.active,
+.toolbar .mode-btn.active {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: #60a5fa;
+  color: #dbeafe;
+  font-weight: 600;
+}
+.toolbar .btn.active:hover:not(:disabled),
+.toolbar .mode-btn.active:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.26);
+  border-color: #93c5fd;
+  color: #ffffff;
+}
+.toolbar .btn:focus-visible {
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 2px;
+}
+
+html[data-theme="light"] .toolbar .btn:not(.btn-accent-outline):not(.active) {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #1e293b;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+html[data-theme="light"] .toolbar .btn:not(.btn-accent-outline):not(.active):hover:not(:disabled) {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.2);
+  color: #0f172a;
+}
+html[data-theme="light"] .toolbar .btn:not(.btn-accent-outline):not(.active):active:not(:disabled) {
+  background: #e2e8f0;
+  box-shadow: none;
+}
+html[data-theme="light"] .toolbar .btn.active,
+html[data-theme="light"] .toolbar .mode-btn.active {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: #2563eb;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+html[data-theme="light"] .toolbar .btn.active:hover:not(:disabled),
+html[data-theme="light"] .toolbar .mode-btn.active:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.16);
+  border-color: #1d4ed8;
+  color: #1e40af;
 }
 
 @media print {
