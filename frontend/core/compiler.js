@@ -573,6 +573,8 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
   for (const k of Object.keys(processesCfg)) byProcess[k] = 0;
   let annotatedCount = 0;
 
+  const conflicts = [];
+  const srcPCheckWarnings = [];
   for (const [jid, ann] of Object.entries(annotations)) {
     const joint = jointsById.get(String(jid));
     if (!joint || !ann || typeof ann !== 'object') continue;
@@ -580,13 +582,18 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
     const procDef = processesCfg[processKey];
     if (!procDef) continue;
 
-    annotatedCount += 1;
-    byProcess[processKey] = (byProcess[processKey] || 0) + 1;
-
     const srcId = String(joint.src_profile_id);
     const dstId = String(joint.dst_profile_id);
     const srcP = profilesById.get(srcId);
     const dstP = profilesById.get(dstId);
+    if (!srcP || !dstP) {
+      srcPCheckWarnings.push(`跳过异常连接节点 ${jid}：缺少关联型材 #${srcId} 或 #${dstId}`);
+      continue;
+    }
+
+    annotatedCount += 1;
+    byProcess[processKey] = (byProcess[processKey] || 0) + 1;
+
     const srcRules = resolveProfileRules(srcP.profile_type, rules)[processKey] || {};
     const dstRules = resolveProfileRules(dstP.profile_type, rules)[processKey] || {};
 
@@ -671,9 +678,18 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
         let throughToFace = null;
         let throughDirection = null;
         if (faceSelector === 'dst_opposite_face') {
-          entryFace = OPPOSITE_FACE[dstFace];
+          const oppFace = OPPOSITE_FACE[dstFace];
+          if (!oppFace) {
+            srcPCheckWarnings.push(`跳过异常连接节点 ${joint.joint_id}：非法目标面 "${dstFace}"`);
+            continue;
+          }
+          entryFace = oppFace;
           throughToFace = dstFace;
-          throughDirection = [...joint.normal_xyz];
+          throughDirection = Array.isArray(joint.normal_xyz) ? [...joint.normal_xyz] : null;
+        }
+        if (!['A', 'B', 'C', 'D'].includes(entryFace)) {
+          srcPCheckWarnings.push(`跳过异常连接节点 ${joint.joint_id}：非法加工面 "${entryFace}"`);
+          continue;
         }
         entry.side_features.push(makeSideFeature({
           face: entryFace,
@@ -748,7 +764,7 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
     .map((item) => {
       const ov = derivedOverrides[item.key] || {};
       const finalName = String(ov.name || item.name);
-      const finalSpec = String(ov.spec !== undefined ? ov.spec : item.spec);
+      const finalSpec = String(ov.spec !== undefined && ov.spec !== null ? ov.spec : item.spec);
       let spareQty = 0;
       if (ov.spare_qty !== undefined && ov.spare_qty !== null) {
         spareQty = Math.max(0, parseInt(ov.spare_qty, 10) || 0);
@@ -774,7 +790,7 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
 
   const rawCustom = Array.isArray(bomExtras.custom_items)
     ? bomExtras.custom_items
-    : (bomExtras.extra_items || []);
+    : (Array.isArray(bomExtras.extra_items) ? bomExtras.extra_items : []);
   const extraItems = rawCustom.map((it, idx) => {
     const perSet = Math.max(0, parseInt(it.per_set_qty ?? it.qty ?? 0, 10) || 0);
     const mult = Boolean(it.multiply_by_sets);
@@ -856,7 +872,18 @@ export function compileMachining(model, joints, annotations, manualHoles, rules,
       display_expr: formatQtyExpr(grp.per_set_qty, sets, 0, true),
     }));
 
-  const conflicts = detectConflicts(profileMachining, minSpacingMm);
+  conflicts.push(...detectConflicts(profileMachining, minSpacingMm));
+  for (const wMsg of srcPCheckWarnings) {
+    conflicts.push({
+      type: 'invalid_joint',
+      severity: 'warning',
+      profile_id: '',
+      face: '',
+      offset_mm: 0,
+      sources: [],
+      message: wMsg,
+    });
+  }
 
   // Whistle connector slot-alignment & slot-parallel direction checks
   const SLOT_ALIGN_TOL_MM = 3.0;

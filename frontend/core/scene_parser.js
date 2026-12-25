@@ -160,10 +160,18 @@ function parseXmlConnectors(root, warnings) {
 
 function detectUpAxis(profiles) {
   if (!profiles.length) return 'Y';
-  const yMin = Math.min(...profiles.map((p) => Math.min(p.start_xyz[1], p.end_xyz[1])));
-  const zMin = Math.min(...profiles.map((p) => Math.min(p.start_xyz[2], p.end_xyz[2])));
-  const yVert = profiles.filter((p) => Math.abs(p.axis_y[1]) > 0.9).length;
-  const zVert = profiles.filter((p) => Math.abs(p.axis_y[2]) > 0.9).length;
+  let yMin = Infinity;
+  let zMin = Infinity;
+  let yVert = 0;
+  let zVert = 0;
+  for (const p of profiles) {
+    const pyMin = Math.min(p.start_xyz[1], p.end_xyz[1]);
+    const pzMin = Math.min(p.start_xyz[2], p.end_xyz[2]);
+    if (pyMin < yMin) yMin = pyMin;
+    if (pzMin < zMin) zMin = pzMin;
+    if (Math.abs(p.axis_y[1]) > 0.9) yVert += 1;
+    if (Math.abs(p.axis_y[2]) > 0.9) zVert += 1;
+  }
   if (zVert > yVert && Math.abs(zMin) < Math.abs(yMin)) return 'Z';
   return 'Y';
 }
@@ -213,6 +221,9 @@ export function parseSceneText(xmlText, sourceFile = 'scene.scene') {
     throw new Error('Missing embedded <JSON> payload in .scene file.');
   }
   const embedded = JSON.parse(jsonText);
+  if (!embedded || typeof embedded !== 'object' || Array.isArray(embedded)) {
+    throw new Error('Embedded <JSON> payload must be a JSON object.');
+  }
   const entities = Array.isArray(embedded.entities) ? embedded.entities : [];
 
   const xmlProfileIds = new Set(
@@ -226,6 +237,10 @@ export function parseSceneText(xmlText, sourceFile = 'scene.scene') {
   let nonProfileJsonCount = 0;
 
   for (const entity of entities) {
+    if (!entity || typeof entity !== 'object' || Array.isArray(entity)) {
+      warnings.push('Skipped non-object entry in embedded <JSON> entities.');
+      continue;
+    }
     const template = String(entity.template || '').trim();
     const pid = String(entity.id ?? '').trim();
     const xmlObj = pid && pid !== '0' ? xmlObjects[pid] || null : null;
@@ -248,8 +263,8 @@ export function parseSceneText(xmlText, sourceFile = 'scene.scene') {
 
     seenJsonIds.add(pid);
     const matrix = Array.isArray(entity.matrix) ? entity.matrix.map(Number) : [];
-    if (matrix.length !== 16) {
-      warnings.push(`Profile id=${pid} has invalid matrix length ${matrix.length}.`);
+    if (matrix.length !== 16 || !matrix.every(Number.isFinite)) {
+      warnings.push(`Profile id=${pid} has invalid or non-finite matrix (len=${matrix.length}); skipped.`);
       continue;
     }
 
@@ -259,9 +274,17 @@ export function parseSceneText(xmlText, sourceFile = 'scene.scene') {
     const start = [matrix[12], matrix[13], matrix[14]];
 
     const lengthMm = vecLen(rawY);
-    const axisX = normalize(rawX);
-    const axisY = normalize(rawY);
-    const axisZ = normalize(rawZ);
+    let axisX;
+    let axisY;
+    let axisZ;
+    try {
+      axisX = normalize(rawX);
+      axisY = normalize(rawY);
+      axisZ = normalize(rawZ);
+    } catch (err) {
+      warnings.push(`Profile id=${pid} has degenerate basis vector; skipped (${err.message}).`);
+      continue;
+    }
     const end = [start[0] + rawY[0], start[1] + rawY[1], start[2] + rawY[2]];
 
     if (
@@ -342,13 +365,21 @@ export function parseSceneText(xmlText, sourceFile = 'scene.scene') {
     if (!isStructuralProfile(xmlObj, xmlObj.section_w_mm, xmlObj.section_h_mm)) continue;
     warnings.push(`Profile id=${xmlId} present in XML <objects> but missing in <JSON>; recovered from XML.`);
     const rm = xmlObj.rotation_row_major_cm;
-    if (rm.length !== 16) {
-      warnings.push(`Profile id=${xmlId} XML rotation matrix invalid (len=${rm.length}); skipped.`);
+    if (rm.length !== 16 || !rm.every(Number.isFinite)) {
+      warnings.push(`Profile id=${xmlId} XML rotation matrix invalid or non-finite (len=${rm.length}); skipped.`);
       continue;
     }
-    const axisX = normalize([rm[0], rm[4], rm[8]]);
-    const axisY = normalize([rm[1], rm[5], rm[9]]);
-    const axisZ = normalize([rm[2], rm[6], rm[10]]);
+    let axisX;
+    let axisY;
+    let axisZ;
+    try {
+      axisX = normalize([rm[0], rm[4], rm[8]]);
+      axisY = normalize([rm[1], rm[5], rm[9]]);
+      axisZ = normalize([rm[2], rm[6], rm[10]]);
+    } catch (err) {
+      warnings.push(`Profile id=${xmlId} XML basis vector degenerate; skipped (${err.message}).`);
+      continue;
+    }
     const lengthMm = xmlObj.length_mm;
     const start = [rm[3] * 10.0, rm[7] * 10.0, rm[11] * 10.0];
     const end = [

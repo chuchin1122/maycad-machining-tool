@@ -1327,6 +1327,22 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
       stepByPid.set(String(pid), targetIdx);
     }
     plannedSteps = plannedSteps.filter((st) => st.new_profile_ids.length > 0);
+    // Recalculate cumulative existing/visible profile lists after manual reordering
+    // so moved-earlier parts never vanish and moved-later parts never appear prematurely.
+    const seenBefore = new Set();
+    for (const st of plannedSteps) {
+      const curNew = st.new_profile_ids.map(String);
+      const curNewSet = new Set(curNew);
+      if ((st.step_kind || st.kind) === 'merge') {
+        const existing = Array.from(seenBefore).filter((id) => !curNewSet.has(id));
+        st.existing_profile_ids = existing;
+        st.visible_profile_ids = Array.from(new Set([...existing, ...curNew]));
+      } else {
+        st.existing_profile_ids = [];
+        st.visible_profile_ids = Array.from(new Set(curNew));
+      }
+      for (const id of curNew) seenBefore.add(id);
+    }
     assignJointsToSteps(plannedSteps, annotatedJoints);
   }
 
