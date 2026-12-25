@@ -1,4 +1,4 @@
-# MayCAD 铝型材加工标注、开料与组装工具（v2.2.9）
+# MayCAD 铝型材加工标注、开料与组装工具（v2.2.10）
 
 [English](./README_EN.md)
 
@@ -8,11 +8,11 @@
 - **安装说明书库**：https://maycad-machining-tool.pages.dev/guide.html
 - **100% 纯前端静态运行 + PWA 离线可用**：零后端依赖，支持桌面/手机安装为独立应用，断网亦可离线打开核心功能。
 - **隐私安全**：所有 `.scene` 图纸与 `.mctool` 工程文件均在本地浏览器内存处理，绝不上传至任何服务器。
-- **零海外 CDN 依赖**：`Three.js`、`OrbitControls`、`SheetJS (xlsx)` 与精简子集可变中文字体 **`Noto Sans SC`**（`wght 400–700`，`976.0 KB`，覆盖 4,196 字符）已全部本地化至 `frontend/vendor/` 并纳入 PWA 离线预缓存，离线可用、国内秒开。
+- **零海外 CDN 依赖**：`Three.js`、`OrbitControls` 与精简子集可变中文字体 **`Noto Sans SC`**（`wght 400–700`，`976.0 KB`，覆盖 4,196 字符）已全部本地化至 `frontend/vendor/` 并纳入 PWA 离线预缓存，离线可用、国内秒开。
 
 ---
 
-## 核心功能（v2.2.9）
+## 核心功能（v2.2.10）
 
 - **全系列型材解析与物理防呆**
   - 支持 `2020 / 2040 / 3030 / 3060 / 4040 / 4080` 等多系列铝型材，自动过滤面板/钢丝网（`PANL_*`）、门框薄压条（`PROF_FR_*`）、槽盖、合页、门锁等非结构型材件。
@@ -38,7 +38,7 @@
   - **纯铝材交付红线**：与《开料加工单》件号 100% 同步，严禁包含五金数量表、客户名、日期、订单号、套数、价格、备注。
 - **独立可扩展《安装说明书库》（`guide.html`）**
   - 顶栏与移动端菜单新增 **`说明书库`** 入口（新标签页打开，不打断当前 3D 画布与标注）。
-  - 双模式单页（目录检索 + 分类筛选 / 详情播放 + 可滚动切换栏），内置 `A / B / C1 / C2` 4 段轻量实拍演示视频（合计 ~216 KB，按需加载不拖慢 PWA 预缓存），支持一键复制线上正式分享链接（兼容微信 WebView）。
+  - 双模式单页（目录检索 + 分类筛选 / 详情播放 + 可滚动切换栏），内置 `A / B / C1 / C2` 4 段轻量实拍演示视频（合计 ~216 KB，已纳入 PWA 离线预缓存），支持一键复制线上正式分享链接（兼容微信 WebView）。
   - 后续新增任何配件（如角码、合页、脚轮等），只需将 `.mp4` 放入 `frontend/assets/guides/` 并在 `frontend/core/guide_catalog.js` 的 `GUIDE_CATALOG` 追加 1 个对象即可自动生效。
 - **3D 分步飞入动画、节点配件标注与一键导出视频**
   - 在「组装预演」的 **`分步组装`** 模式下，严格按螺丝/连接件物理安装轴向单轴飞入（独立框母材对向夹紧、夹心合拢三层叠落、侧框水平封口），支持 `0.5x / 1x / 2x` 倍速与 **`自动跟随 / 固定机位`**。
@@ -59,6 +59,12 @@
 ---
 
 ## 更新日志（Changelog）
+
+- **v2.2.10**：
+  - **核心安全与解析防御加固**：`app.js` 统一新增 `escHtml()` 转义检视器、BOM 弹窗与预演卡片的全部 `innerHTML` 动态字段及属性；`compiler.js` 补齐缺失型材、非法面号、`null` 规格及非数组 `extra_items` 守卫；`scene_parser.js` 拦截 `NaN`/`Infinity` 矩阵与零长度基向量退化型材，`detectUpAxis` 改用循环求极值避免大框架栈溢出。
+  - **功能与状态机修复**：修复组装预演锁定视角字段错配（`pos` vs `position`），并补齐 undo 快照与拆解轴切换时的 `step_cameras` 字段；修复 `profile_step_map` 手工调序后的累积可见性重算；补齐切文件退出尺寸标识图与弹窗关闭、`pointer*` / `btnToggleXray` / `btnToggleJoints` 模式互斥；改图同步与补齐源 `.scene` 保存最近记录时同步保留 `project` 标注，配额超限给出 Toast 提示；视频录制引入会话令牌隔离异步 `onstop` 竞态并捕获 `captureStream` 异常。
+  - **内存释放、导出健壮性与单据提示**：`clearGroup()` 释放纹理与几何体，`applyLocalXray()` 去重克隆并释放旧材质；加工单 PNG 改用 `toBlob` + `finally` 清空离屏 Canvas；`renderAssemblyCompositeCanvas()` 补齐 `try/finally` 恢复视口尺寸，导出按钮增加防连点锁，打印隐藏 `iframe` 增加 `onerror` 与兜底清理；加工单下料/五金清单与说明书“本步型材”截断时输出明确提示。
+  - **离线缓存、瘦身与字体统一**：`sw.js` 预缓存 `A/B/C1/C2` 4 段指引视频（约 216 KB）并将 `index.html` 离线回退限定为 `req.mode === 'navigate'`；彻底移除已下线的 `excel_exporter.js` 与 `861 KB` 冗余 `xlsx.full.min.js` 及若干死代码；统一 `guide.html` 与两套 SVG 渲染器使用本地 `Noto Sans SC` 字体栈，同步 `MCTOOL_APP_VERSION` 至 `v2.2.10` 并兼容 `.mctool` 导出文件名去后缀。
 
 - **v2.2.9**：
   - 本地托管开源可变中文字体 `Noto Sans SC` 精简子集（`976.0 KB`，`wght 400–700`，4,196 字符）并加入 `sw.js` 离线预缓存，保持纯离线零 CDN。
@@ -129,7 +135,7 @@ maycad-machining-tool/
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # 主应用入口（v2.2.9，本地 importmap）
+    ├── index.html             # 主应用入口（v2.2.10，本地 importmap）
     ├── guide.html             # 独立可扩展《安装说明书库》（目录 + 详情播放）
     ├── style.css              # 深/浅双主题、WCO、HUD、移动端弹层与 @media print 样式
     ├── manifest.json          # PWA 清单（standalone + window-controls-overlay）
@@ -150,9 +156,8 @@ maycad-machining-tool/
     │   ├── dimension_bounds.js# 外框总尺寸与内框可用净空纯计算模块（截面扣除 + 去重）
     │   ├── project_bundle.js  # .mctool 单文件容器、无损 BOM/换行、指纹与改图同步迁移
     │   ├── guide_catalog.js   # 《安装说明书库》唯一配置数据源（扩展新配件入口）
-    │   ├── qrcode_svg.js      # 零依赖离线纯矢量 QR Code SVG 编码器（ECC M）
-    │   └── excel_exporter.js  # 历史 Excel (.xlsx) 导出模块（界面入口已于 v2.2.9 移除）
+    │   └── qrcode_svg.js      # 零依赖离线纯矢量 QR Code SVG 编码器（ECC M）
     ├── icons/                 # PWA 应用图标（192×192 / 512×512）
     ├── samples/               # 内置演示样本（含默认 4040 3×3 展示架及 2020/3030/4040 混搭）
-    └── vendor/                # 本地化依赖（Three.js / OrbitControls / SheetJS / fonts/NotoSansSC-VF-subset.woff2）
+    └── vendor/                # 本地化依赖（Three.js / OrbitControls / fonts/NotoSansSC-VF-subset.woff2）
 ```

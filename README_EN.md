@@ -1,4 +1,4 @@
-# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.2.0)
+# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.2.10)
 
 [简体中文](./README.md)
 
@@ -8,11 +8,11 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 - **Guide Library**: https://maycad-machining-tool.pages.dev/guide.html
 - **Zero Backend Required**: Parses XML/JSON, detects joints, compiles machining features, plans assemblies, and exports files entirely in the browser.
 - **Privacy First**: All `.scene` drawings and `.mctool` project files stay strictly local in browser memory—nothing is ever uploaded to any server.
-- **Zero External CDN Dependencies**: `Three.js`, `OrbitControls`, and `SheetJS (xlsx)` are vendored locally inside `frontend/vendor/` for instant offline loading.
+- **Zero External CDN Dependencies**: `Three.js`, `OrbitControls`, and the local subsetted variable Chinese font **`Noto Sans SC`** (`wght 400–700`, `976.0 KB`, 4,196 glyphs) are vendored inside `frontend/vendor/` and precached for instant offline loading.
 
 ---
 
-## Key Features (v2.2.0)
+## Key Features (v2.2.10)
 
 - **Multi-Series Parsing & Physics Guards**
   - Supports `2020 / 2040 / 3030 / 3060 / 4040 / 4080` extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
@@ -30,7 +30,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 - **A4 Cut-List & Machining Sheet (4-Face Expansion + Smart Distances)**
   - Self-contained pure-vector A4 SVG with `cm / mm` switching, per-spec grouped subtotals, and an embedded clean 3D frame snapshot.
   - Multi-face machined parts expand vertically per physical face (`A / B / C / D`) with a proportional left-end cross-section flip icon (`左端视 ↻`). Strict **zero-drop** nearest-end signed distance labels (positive = from left end, negative = from right end) with multi-tier anti-overlap leaders and dynamic exact-height A4 pagination.
-  - Exports **Print/PDF**, **high-res PNG (2.5×)**, and **Excel (`.xlsx`)**.
+  - Exports **Print/PDF** and **high-res PNG (2.5×)**.
 - **Physics-Driven Subassembly Engine & Minimalist Assembly Manual**
   - Enforces physical DAG ordering: **`B` short → `A` long**, **`A` long → `C1/C2` whistle** (one-way, zero false cycles), and series-specific whistle nuts: **`30`-series (`3030/3060`) post-insert nuts (no end-entry lock)** vs **`20 / 40`-series preloaded nuts (must slide in before both ends close)**.
   - Automatically peels end-cap side frames and bridge mullions into standalone **`subassembly`** and **`merge`** steps with zero empty steps, zero floating parts, and zero duplicate part counting on pre-assembled merges (`loose_new_profile_ids` vs `highlight_profile_ids`).
@@ -38,7 +38,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
   - Strictly aluminum-only manual (part numbers 100% synced with the cut-list sheet; zero hardware quantities, customer names, dates, or order metadata).
 - **Extensible Installation Guide Library (`guide.html`)**
   - Accessible directly from the topbar and mobile menu (`说明书库`, opens in a new tab without disturbing the active 3D scene).
-  - Dual-mode page (searchable/filterable catalog + video detail view with scrollable capsule switcher), preloaded with 4 compact MP4 guides (`A / B / C1 / C2`, ~216 KB total, loaded on demand rather than precached in the Service Worker), plus one-click public URL sharing.
+  - Dual-mode page (searchable/filterable catalog + video detail view with scrollable capsule switcher), preloaded with 4 compact MP4 guides (`A / B / C1 / C2`, ~216 KB total, precached in the Service Worker for full offline playback), plus one-click public URL sharing.
   - Add future accessories (brackets, hinges, casters, etc.) simply by placing an `.mp4` in `frontend/assets/guides/` and adding one entry to `frontend/core/guide_catalog.js`.
 - **3D Step Fly-In Animation, Connector Callouts & Video Export**
   - Inside **Assembly Preview → Step-by-Step (`分步组装`)**, parts animate strictly along physical screw/connector axes (clamping rails push inward on standalone frames, three-tier vertical drop on sandwich merges, pure horizontal close on side end-caps) with **`0.5x / 1x / 2x`** speed and **`Auto-Follow / Fixed`** camera modes.
@@ -54,6 +54,8 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
   - Open (`打开工程 (.mctool)` / `打开文件`) or drag-and-drop `.mctool` / `.scene` files onto the viewport. `localStorage` caches the 10 most recent files with automatic raw-source restoration and zero-loss source re-attach fallback if an older cache lacks raw `.scene` text.
 
 ---
+
+- **v2.2.10**: Hardened XSS escaping (`escHtml()`), parser (`NaN`/`Infinity`/degenerate matrices & iterative `detectUpAxis`), and compiler null/face guards; fixed locked step-camera mismatch (`pos` vs `position`) and manual reorder cumulative visibility; tightened mode mutual exclusion, `MediaRecorder` session isolation, and recent-file project persistence; fixed Three.js texture/cloned-material & PNG canvas leaks, added sheet/manual truncation notices, precached `A/B/C1/C2` guide videos in `sw.js`, removed the unused `excel_exporter.js` / `861 KB` `xlsx.full.min.js` bundle, and unified the local `Noto Sans SC` font stack across `guide.html` and SVG renderers.
 
 ## Roadmap
 
@@ -114,7 +116,7 @@ maycad-machining-tool/
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # Main app entry (v2.2.0, local importmap)
+    ├── index.html             # Main app entry (v2.2.10, local importmap)
     ├── guide.html             # Extensible installation guide library
     ├── style.css              # UI, mobile bottom sheets & @media print styles
     ├── manifest.json          # PWA manifest
@@ -135,9 +137,8 @@ maycad-machining-tool/
     │   ├── dimension_bounds.js# Pure outer bounds & inner clear-opening calculator
     │   ├── project_bundle.js  # .mctool container, BOM/EOL lossless & sync
     │   ├── guide_catalog.js   # Single source of truth for guide library
-    │   ├── qrcode_svg.js      # Offline pure-vector QR Code SVG encoder (ECC M)
-    │   └── excel_exporter.js  # Client-side Excel (.xlsx) exporter
+    │   └── qrcode_svg.js      # Offline pure-vector QR Code SVG encoder (ECC M)
     ├── icons/                 # PWA icons (192×192 / 512×512)
     ├── samples/               # 5 built-in demo scenes (2020/3030/4040 & mixed)
-    └── vendor/                # Vendored libs (Three.js / OrbitControls / SheetJS)
+    └── vendor/                # Vendored libs (Three.js / OrbitControls / fonts/NotoSansSC-VF-subset.woff2)
 ```

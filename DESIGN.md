@@ -350,7 +350,7 @@ Graphite Night `#1e2228` · Slate Panel `#252a32` · Hairline `#363d48` · Cobal
 | **3D 画布视口** | `.viewport`、`.viewport canvas`、`app.js:187 scene.background = 0xedf1f6`、`resize()`（3273）、OrbitControls | 视口尺寸由 `resize()` 驱动渲染器/相机宽高比；背景色 CSS 与 Three.js 双写，必须同步 |
 | **标注画布与定位** | `.assembly-label-canvas`（inset:0 / z 8）、`computeProjectedLabels`（3367）、`drawCad*`（3456–3755）、`drawAssemblyLabelsOnCtx`（3756）、`renderAssemblyOverlay`（3819） | 2D 画布与 WebGL 画布 1:1 叠加，任何 padding/border/transform 都会让标注偏移 |
 | **图例与预演标注** | `drawStepProcessLegendPill`（5326）、`drawPreviewCalloutsOnCtx`（5381）、`renderPreviewCalloutOverlay`、`drawVideoHudOverlay`（5505）、`assembly_animator.js` 的 `layoutCalloutBadges2D` | 字号/位置在 Canvas 内硬编码并参与导出 |
-| **导出逻辑** | `captureCleanFrameSnapshot`、`renderAssemblyCompositeCanvas`、`downloadAssemblyPngDirect`、`exportExplodedPng / Gif`、`startVideoRecording` 等、`core/gif_encoder.js`、`sheet_renderer.js`、`manual_renderer.js`、`core/excel_exporter.js` | 纸面色（`#ffffff` 等 ~150 处 SVG/Canvas 色值）是打印规范，不属于 UI 主题 |
+| **导出逻辑** | `captureCleanFrameSnapshot`、`renderAssemblyCompositeCanvas`、`downloadAssemblyPngDirect`、`exportExplodedPng / Gif`、`startVideoRecording` 等、`core/gif_encoder.js`、`sheet_renderer.js`、`manual_renderer.js` | 纸面色（`#ffffff` 等 ~150 处 SVG/Canvas 色值）是打印规范，不属于 UI 主题 |
 | **打印** | `@page`、`@media print`、`.print-mount` | A4 210×297mm 精确分页 |
 | **数据格式** | `.mctool` / `.scene` 解析与 `project_bundle.js`、`scene_parser.js`、`compiler.js`、`rules.js`（工艺颜色定义） | 工艺色为数据语义，非装饰色 |
 | **视口浮条的几何** | `.assembly-bar` / `.preview-bar` 的 `position/top/bottom/transform/z-index` | 与视频 HUD、标注避让区域关联；只允许改颜色/字体/圆角 |

@@ -3,7 +3,7 @@
  * Ensures users get fresh releases immediately when online, while working offline.
  */
 
-const CACHE_NAME = 'maycad-machining-v2.2.9';
+const CACHE_NAME = 'maycad-machining-v2.2.10';
 
 const PRECACHE_ASSETS = [
   './',
@@ -26,11 +26,9 @@ const PRECACHE_ASSETS = [
   './core/project_bundle.js',
   './core/guide_catalog.js',
   './core/qrcode_svg.js',
-  './core/excel_exporter.js',
   './vendor/three.module.js',
   './vendor/three.core.js',
   './vendor/OrbitControls.js',
-  './vendor/xlsx.full.min.js',
   './vendor/fonts/NotoSansSC-VF-subset.woff2',
   './samples/demo_4040_3x3_rack.mctool',
   './samples/sample-2020.mctool',
@@ -45,6 +43,10 @@ const PRECACHE_ASSETS = [
   './samples/sample-4040-4080-mix.scene',
   './icons/icon-192.png',
   './icons/icon-512.png',
+  './assets/guides/long-screw.mp4',
+  './assets/guides/short-screw.mp4',
+  './assets/guides/whistle-single.mp4',
+  './assets/guides/whistle-double.mp4',
 ];
 
 self.addEventListener('install', (event) => {
@@ -84,6 +86,10 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+      .catch(() => caches.match(req).then((cached) => {
+        if (cached) return cached;
+        if (req.mode === 'navigate') return caches.match('./index.html');
+        return Response.error();
+      }))
   );
 });
