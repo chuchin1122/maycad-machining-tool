@@ -5,8 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MayCAD 铝型材加工标注工具</title>
   <link rel="manifest" href="./manifest.json" />
-  <meta name="theme-color" content="#252a32" />
+  <meta name="theme-color" content="#1a1e25" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('maycad-theme');
+        if (t === 'light') {
+          document.documentElement.dataset.theme = 'light';
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', '#f4f6f9');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="./style.css" />
   <script type="importmap">
     {
@@ -74,6 +86,15 @@
         <input id="attachSourceSceneInput" type="file" accept=".scene,text/xml,application/octet-stream" hidden />
       </div>
       <div id="statusText" class="status-text">就绪</div>
+      <button id="themeToggleBtn" class="btn theme-toggle-btn" type="button" aria-label="切换浅色主题" title="切换浅色主题" data-theme-toggle>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+      </button>
     </header>
 
     <!-- Mobile minimalist top bar (<= 768px only) -->
@@ -82,6 +103,15 @@
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
         <span class="badge mobile-badge">v2.2.0</span>
+      </button>
+      <button id="mThemeToggleBtn" class="mobile-icon-btn theme-toggle-btn" type="button" aria-label="切换浅色主题" title="切换浅色主题" data-theme-toggle>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"></circle>
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+        </svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
       </button>
       <button id="btnMobileExportMenu" class="btn btn-primary mobile-export-btn" type="button">出图</button>
     </header>
@@ -429,6 +459,35 @@
   <!-- Dedicated print container (only visible in @media print) -->
   <div id="printMount" class="print-mount"></div>
 
+  <script>
+    (function () {
+      var KEY = 'maycad-theme';
+      var meta = document.querySelector('meta[name="theme-color"]');
+      var btns = document.querySelectorAll('[data-theme-toggle]');
+      function applyTheme(theme) {
+        var isLight = theme === 'light';
+        if (isLight) document.documentElement.dataset.theme = 'light';
+        else delete document.documentElement.dataset.theme;
+        if (meta) meta.setAttribute('content', isLight ? '#f4f6f9' : '#1a1e25');
+        var label = isLight ? '切换深色主题' : '切换浅色主题';
+        btns.forEach(function (btn) {
+          btn.setAttribute('aria-label', label);
+          btn.setAttribute('title', label);
+        });
+      }
+      applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+      btns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+          applyTheme(next);
+          try { localStorage.setItem(KEY, next); } catch (e) {}
+        });
+      });
+      window.addEventListener('storage', function (e) {
+        if (e.key === KEY) applyTheme(e.newValue === 'light' ? 'light' : 'dark');
+      });
+    })();
+  </script>
   <script src="./vendor/xlsx.full.min.js"></script>
   <script type="module" src="./app.js"></script>
 </body>

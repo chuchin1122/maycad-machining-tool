@@ -5,6 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>铝型材安装说明书库</title>
   <meta name="theme-color" content="#1e2228" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('maycad-theme');
+        if (t === 'light') {
+          document.documentElement.dataset.theme = 'light';
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', '#f4f6f9');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <style>
     /* =====================================================================
        说明书库局部令牌 —— 对齐主应用 style.css 工业暗灰体系（见根目录 DESIGN.md）
@@ -50,6 +62,82 @@
 
       --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color-scheme: dark;
+    }
+
+    /* 日间工业 CAD 浅色主题覆写（保留上方暗色 :root 不变） */
+    html[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-well: #e6ebf1;
+      --surface-hover: #f1f5f9;
+      --control: #ffffff;
+      --control-hover: #f1f5f9;
+      --border: rgba(15, 23, 42, 0.12);
+      --border-strong: rgba(15, 23, 42, 0.24);
+      --media-bg: #e6ebf1;
+
+      --text-strong: #0f172a;
+      --text: #1e293b;
+      --text-soft: #334155;
+      --muted: #475569;
+      --muted-2: #64748b;
+
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-light: #2563eb;
+      --accent-lighter: #2563eb;
+      --accent-soft-bg: rgba(37, 99, 235, 0.1);
+      --ok: #16a34a;
+      --ok-text: #166534;
+
+      --shadow-pop: 0 10px 28px rgba(15, 23, 42, 0.14);
+      --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+    }
+
+    /* 主题切换纯图标按钮（太阳/月亮由 data-theme 控制显隐） */
+    .header-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .theme-toggle-btn {
+      width: 34px;
+      min-width: 34px;
+      height: 34px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .theme-toggle-btn svg { width: 16px; height: 16px; display: block; }
+    .theme-toggle-btn .icon-moon { display: none; }
+    html[data-theme="light"] .theme-toggle-btn .icon-sun { display: none; }
+    html[data-theme="light"] .theme-toggle-btn .icon-moon { display: block; }
+
+    /* 浅色下局部细节对比度微调 */
+    html[data-theme="light"] .btn-xs:hover:not(:disabled) { color: #1d4ed8; }
+    html[data-theme="light"] .video-chip {
+      border-color: rgba(37, 99, 235, 0.28);
+      color: #1d4ed8;
+    }
+    html[data-theme="light"] .guide-card:hover {
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+    }
+    html[data-theme="light"] .search-input:focus-visible {
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.22);
+    }
+    html[data-theme="light"] .toast {
+      background: #ffffff;
+      border-color: rgba(22, 163, 74, 0.45);
+      color: #166534;
+    }
+    html[data-theme="light"] .dir-controls.sticky-bar,
+    html[data-theme="light"] .detail-nav.sticky-bar {
+      box-shadow: 0 1px 0 var(--border);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -595,6 +683,7 @@
       .sticky-bar { margin: 0 -12px; padding: 10px 12px; }
       .dir-header { padding-top: 16px; align-items: flex-start; }
       .dir-header .btn { min-height: 40px; }
+      .theme-toggle-btn { width: 40px; min-width: 40px; height: 40px; }
       .dir-title { font-size: 20px; }
       .search-input { height: 44px; font-size: 16px; } /* 16px 防止 iOS 聚焦缩放 */
       .search-clear { width: 32px; height: 32px; right: 6px; }
@@ -623,7 +712,18 @@
           <h1 class="dir-title">铝型材安装说明书库</h1>
           <p class="dir-subtitle">连接工艺与常用配件安装视频演示 · 支持手机扫码与一键转发客户</p>
         </div>
-        <button id="btnCopyLibrary" class="btn btn-primary" type="button">复制库链接</button>
+        <div class="header-actions">
+          <button id="btnCopyLibrary" class="btn btn-primary" type="button">复制库链接</button>
+          <button id="themeToggleBtn" class="btn theme-toggle-btn" type="button" aria-label="切换浅色主题" title="切换浅色主题" data-theme-toggle>
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </div>
       </header>
 
       <div class="dir-controls sticky-bar">
@@ -643,7 +743,18 @@
     <section id="detailView" class="view view-detail hidden">
       <nav class="detail-nav sticky-bar">
         <button id="btnBackToDir" class="btn" type="button">← 全部指南</button>
-        <button id="btnCopyDetail" class="btn btn-primary" type="button">复制分享链接</button>
+        <div class="header-actions">
+          <button id="btnCopyDetail" class="btn btn-primary" type="button">复制分享链接</button>
+          <button id="detailThemeToggleBtn" class="btn theme-toggle-btn" type="button" aria-label="切换浅色主题" title="切换浅色主题" data-theme-toggle>
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+        </div>
       </nav>
 
       <header class="detail-header">
@@ -984,6 +1095,33 @@
       const code = getQueryCode();
       if (code) showDetailView(code, false);
       else showDirectoryView(false);
+    });
+
+    // Theme toggle (shared localStorage key 'maycad-theme')
+    const THEME_KEY = 'maycad-theme';
+    const themeMetaEl = document.querySelector('meta[name="theme-color"]');
+    const themeToggleBtns = document.querySelectorAll('[data-theme-toggle]');
+    function applyTheme(theme) {
+      const isLight = theme === 'light';
+      if (isLight) document.documentElement.dataset.theme = 'light';
+      else delete document.documentElement.dataset.theme;
+      if (themeMetaEl) themeMetaEl.setAttribute('content', isLight ? '#f4f6f9' : '#1e2228');
+      const label = isLight ? '切换深色主题' : '切换浅色主题';
+      themeToggleBtns.forEach((btn) => {
+        btn.setAttribute('aria-label', label);
+        btn.setAttribute('title', label);
+      });
+    }
+    applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+    themeToggleBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+        applyTheme(next);
+        try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+      });
+    });
+    window.addEventListener('storage', (e) => {
+      if (e.key === THEME_KEY) applyTheme(e.newValue === 'light' ? 'light' : 'dark');
     });
 
     // Boot
