@@ -1,6 +1,6 @@
 {
-  "name": "MayCAD 铝型材加工与组装标注工具",
-  "short_name": "MayCAD标注",
+  "name": "MayCAD 加工标注",
+  "short_name": "MayCAD 加工标注",
   "description": "纯前端 MayCAD .scene 铝型材 3D 加工工艺标注、开料加工单与客户组装尺寸图工具",
   "start_url": "./",
   "scope": "./",

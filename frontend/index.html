@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MayCAD 铝型材加工标注工具</title>
+  <title>MayCAD 加工标注</title>
   <link rel="manifest" href="./manifest.json" />
   <meta name="theme-color" content="#f4f6f9" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
@@ -36,7 +36,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD 加工标注 <span class="badge">v2.2.0</span></div>
+      <div class="brand">MayCAD <span class="brand-sub">加工标注</span> <span class="badge">v2.2.0</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .mctool 工程文件或 MayCAD .scene 图纸（也可直接拖入视口）">
           打开文件
@@ -65,10 +65,18 @@
       <div class="toolbar-group">
         <button id="btnBomModal" class="btn">订单与配件</button>
         <button id="btnSheetModal" class="btn btn-primary">开料加工单</button>
-        <button id="btnAssemblyMode" class="btn mode-btn">尺寸标识图</button>
         <button id="btnPreviewMode" class="btn mode-btn">组装预演</button>
-        <button id="btnManualModal" class="btn mode-btn">组装说明书</button>
-        <a id="btnGuideLibrary" class="btn btn-guide-link" href="./guide.html" target="_blank" rel="noopener" title="在新标签页打开安装说明书库（不影响当前 3D 图纸）">说明书库</a>
+        <div id="docsDropdown" class="dropdown">
+          <button id="docsDropdownBtn" class="btn dropdown-trigger docs-dd-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+            <span>图纸与说明</span>
+            <span class="dropdown-caret">▾</span>
+          </button>
+          <div id="docsDropdownMenu" class="dropdown-menu dropdown-menu-right docs-dd-menu hidden">
+            <button id="btnAssemblyMode" class="dd-item dd-action mode-btn" type="button">尺寸标识图</button>
+            <button id="btnManualModal" class="dd-item dd-action mode-btn" type="button">组装说明书</button>
+            <a id="btnGuideLibrary" class="dd-item dd-action btn-guide-link" href="./guide.html" target="_blank" rel="noopener" title="在新标签页打开安装说明书库（不影响当前 3D 图纸）">说明书库</a>
+          </div>
+        </div>
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
       <div class="toolbar-group">
@@ -489,6 +497,55 @@
       window.addEventListener('storage', function (e) {
         if (e.key === KEY) applyTheme(e.newValue === 'dark' ? 'dark' : 'light');
       });
+
+      // Docs dropdown ("图纸与说明 ▾") — keeps original DOM IDs & app.js listeners untouched
+      var docsDD = document.getElementById('docsDropdown');
+      var docsBtn = document.getElementById('docsDropdownBtn');
+      var docsMenu = document.getElementById('docsDropdownMenu');
+      function closeDocsMenu() {
+        if (!docsMenu) return;
+        docsMenu.classList.add('hidden');
+        if (docsBtn) docsBtn.setAttribute('aria-expanded', 'false');
+      }
+      if (docsBtn && docsMenu) {
+        docsBtn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var projectMenu = document.getElementById('projectDropdownMenu');
+          var recentMenu = document.getElementById('recentDropdownMenu');
+          if (projectMenu) projectMenu.classList.add('hidden');
+          if (recentMenu) recentMenu.classList.add('hidden');
+          var willOpen = docsMenu.classList.contains('hidden');
+          docsMenu.classList.toggle('hidden', !willOpen);
+          docsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        });
+        docsMenu.addEventListener('click', function (e) {
+          if (e.target.closest('button, a')) closeDocsMenu();
+        });
+        document.addEventListener('click', function (e) {
+          if (docsDD && !docsDD.contains(e.target)) closeDocsMenu();
+        }, true);
+        window.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') closeDocsMenu();
+        });
+      }
+
+      // Sync #statusText tooltip with full text for long filenames / messages
+      var statusEl = document.getElementById('statusText');
+      if (statusEl) {
+        function syncStatusTitle() {
+          var txt = (statusEl.textContent || '').trim();
+          if (txt) statusEl.setAttribute('title', txt);
+          else statusEl.removeAttribute('title');
+        }
+        syncStatusTitle();
+        if (typeof MutationObserver !== 'undefined') {
+          new MutationObserver(syncStatusTitle).observe(statusEl, {
+            childList: true,
+            characterData: true,
+            subtree: true,
+          });
+        }
+      }
     })();
   </script>
   <script src="./vendor/xlsx.full.min.js"></script>

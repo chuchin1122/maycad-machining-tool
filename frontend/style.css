@@ -215,7 +215,7 @@ select:hover, .btn:hover:not(:disabled) { background: var(--surface-hover); bord
 
 .color-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 6px; flex-shrink: 0; }
 
-.status-text { margin-left: auto; color: var(--muted); font-size: 12.5px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-text { margin-left: auto; flex: 1 1 120px; min-width: 0; max-width: none; text-align: right; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 主题切换纯图标按钮（太阳/月亮由 html[data-theme="light"] 控制显隐） */
 .theme-toggle-btn {
@@ -1675,15 +1675,48 @@ html[data-theme="light"] .theme-toggle-btn .icon-moon { display: block; }
   }
 }
 
-.project-dd-trigger {
+.project-dd-trigger,
+.docs-dd-trigger {
   max-width: none;
   min-width: auto;
   justify-content: center;
+}
+#docsDropdown:has(#btnAssemblyMode.active) .docs-dd-trigger,
+.docs-dd-trigger[aria-expanded="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+  font-weight: 600;
 }
 .dropdown-menu-right {
   left: auto;
   right: 0;
   min-width: 196px;
+}
+.docs-dd-menu {
+  min-width: 156px;
+}
+.docs-dd-menu .dd-action {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  color: var(--text);
+}
+.docs-dd-menu .dd-action:hover {
+  background: var(--accent-tint);
+  color: var(--accent-text-strong);
+}
+.docs-dd-menu .dd-action.active {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--accent-line);
+}
+html[data-theme="light"] .docs-dd-menu .dd-action.active {
+  color: #1d4ed8;
 }
 .dd-action {
   width: 100%;
@@ -1997,13 +2030,28 @@ html[data-theme="light"] .theme-toggle-btn .icon-moon { display: block; }
 .guide-tab-btn span { font-size: 12px; opacity: 0.85; white-space: nowrap; }
 .guide-tab-btn.active { color: #ffffff; }
 
-@media (min-width: 769px) and (max-width: 1440px) {
+@media (min-width: 769px) and (max-width: 1520px) {
   .toolbar { padding: 6px 10px; gap: 5px; }
+  .toolbar .toolbar-group { gap: 4px; }
+  .toolbar .toolbar-divider { margin: 0 1px; }
   .toolbar .btn { padding: 5px 8px; font-size: 12.5px; }
-  .brand { font-size: 14px; margin-right: 6px; }
-  .dropdown-trigger { min-width: 155px; max-width: 210px; }
+  .toolbar .badge { display: none; }
+  .brand { font-size: 14px; margin-right: 4px; }
+  .dropdown-trigger { min-width: 128px; max-width: 160px; }
+  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
   .brush-bar { padding: 5px 10px; gap: 5px; }
   .brush-btn { padding: 3px 10px; font-size: 12.5px; }
+}
+
+@media (min-width: 769px) and (max-width: 1480px) {
+  .toolbar .brand-sub { display: none; }
+  .toolbar .btn { padding: 5px 7px; font-size: 12px; }
+  .dropdown-trigger { min-width: 112px; max-width: 140px; }
+  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
+}
+
+@media (min-width: 769px) and (max-width: 1400px) {
+  .toolbar .status-text { display: none; }
 }
 
 @media (min-width: 1800px) {
@@ -2414,14 +2462,25 @@ html[data-theme="light"] .mig-detail-box [style*="52, 211, 153"] { color: #04785
   }
 }
 
-@media (display-mode: window-controls-overlay) and (max-width: 1600px) {
+@media (display-mode: window-controls-overlay) and (max-width: 1680px) {
   .toolbar { gap: 5px; }
+  .toolbar .toolbar-group { gap: 4px; }
+  .toolbar .toolbar-divider { margin: 0 1px; }
+  .toolbar .badge { display: none; }
   .toolbar .btn { padding: 5px 8px; font-size: 12.5px; }
-  .brand { font-size: 14px; margin-right: 6px; }
-  .dropdown-trigger { min-width: 145px; max-width: 195px; }
+  .brand { font-size: 14px; margin-right: 4px; }
+  .dropdown-trigger { min-width: 128px; max-width: 160px; }
+  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
 }
 
-@media (display-mode: window-controls-overlay) and (max-width: 1480px) {
+@media (display-mode: window-controls-overlay) and (max-width: 1560px) {
+  .toolbar .brand-sub { display: none; }
+  .toolbar .btn { padding: 5px 7px; font-size: 12px; }
+  .dropdown-trigger { min-width: 112px; max-width: 135px; }
+  .project-dd-trigger, .docs-dd-trigger { min-width: auto; max-width: none; }
+}
+
+@media (display-mode: window-controls-overlay) and (max-width: 1520px) {
   .toolbar .status-text { display: none; }
 }
 
