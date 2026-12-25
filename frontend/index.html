@@ -96,7 +96,6 @@
         <input id="updateSceneInput" type="file" accept=".scene,text/xml,application/octet-stream" hidden />
         <input id="attachSourceSceneInput" type="file" accept=".scene,text/xml,application/octet-stream" hidden />
       </div>
-      <div id="statusText" class="status-text">就绪</div>
       <button id="themeToggleBtn" class="btn theme-toggle-btn" type="button" aria-label="切换浅色主题" title="切换浅色主题" data-theme-toggle>
         <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="4"></circle>
@@ -219,10 +218,6 @@
           <span id="mobileBrushText">画笔：查看</span>
           <span class="mobile-brush-caret">▾</span>
         </button>
-        <div class="hint-bar">
-          <span class="hint-desktop">右键拖拽: 旋转 · 滚轮: 缩放 · 左键: 选中/标注 · 中键: 平移 · Shift+左键: 多选 · Ctrl+Z 撤销</span>
-          <span class="hint-mobile">单指旋转 · 双指缩放/平移</span>
-        </div>
       </div>
 
       <!-- Mobile drawer backdrop -->
@@ -245,6 +240,15 @@
         </div>
       </aside>
     </div>
+
+    <!-- Desktop CAD bottom status bar (hidden <= 768px & print) -->
+    <footer class="app-statusbar" aria-live="polite">
+      <span id="statusText" class="status-text">就绪</span>
+      <div class="hint-bar">
+        <span class="hint-desktop">右键拖拽: 旋转 · 滚轮: 缩放 · 左键: 选中/标注 · 中键: 平移 · Shift+左键: 多选 · Ctrl+Z 撤销</span>
+        <span class="hint-mobile">单指旋转 · 双指缩放/平移</span>
+      </div>
+    </footer>
   </div>
 
   <!-- BOM Extras & Order Meta Modal -->
