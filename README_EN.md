@@ -1,4 +1,4 @@
-# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.2.10)
+# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.3.0)
 
 [简体中文](./README.md)
 
@@ -12,7 +12,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 
 ---
 
-## Key Features (v2.2.10)
+## Key Features (v2.3.0)
 
 - **Multi-Series Parsing & Physics Guards**
   - Supports `2020 / 2040 / 3030 / 3060 / 4040 / 4080` extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
@@ -54,6 +54,13 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
   - Open (`打开工程 (.mctool)` / `打开文件`) or drag-and-drop `.mctool` / `.scene` files onto the viewport. `localStorage` caches the 10 most recent files with automatic raw-source restoration and zero-loss source re-attach fallback if an older cache lacks raw `.scene` text.
 
 ---
+
+- **v2.3.0**:
+  - **Multi-Product Connected-Component Split & Panorama Overview**: Automatically splits disconnected frames into independent assemblies (main frame / standalone frame / compact frame, ordered serially; single-product models remain 100% backward compatible) and appends a final **All Assemblies Overview** step for multi-product projects.
+  - **Conflict-Minimizing Auto Axis & Grouped Warnings**: The `Auto` split mode evaluates both `X` and `Z` axes and selects the layout with fewer physical constraint violations; warnings are sanitized, grouped inside collapsible `<details>` sections, and paired with one-click axis-switch suggestions.
+  - **Assembly Preview Polish**: Focuses tightly on the active assembly in multi-product mode and enables **Show Upcoming Wireframe** by default.
+  - **Multi-Product Assembly Manual & Exact 8-Corner Framing**: Adds a compact multi-product composition line on the cover, borderless assembly-ownership subtitle on step cards, dedicated **All Assemblies · Panorama Overview** closing card with summary list, and print-friendly Chinese process short names under `涉及工艺（首页扫码看演示）`. Introduces `fitCameraToBox3()` (exact 8-corner perspective framing + cross-section padding + near/far safety) so cover, step, and panorama snapshots never crop.
+  - **Order & Cut-Sheet UX Refinements**: Auto-prefills blank order date with today plus `Today / Tomorrow` quick chips and an inline native date picker; replaces dimmed zero-quantity custom-item rows with active-row highlighting and clear empty labels; renames default leveling-foot extra to `脚套`; removes the blue box around `N 套` in the cut-sheet header to match the date text style.
 
 - **v2.2.10**: Hardened XSS escaping (`escHtml()`), parser (`NaN`/`Infinity`/degenerate matrices & iterative `detectUpAxis`), and compiler null/face guards; fixed locked step-camera mismatch (`pos` vs `position`) and manual reorder cumulative visibility; tightened mode mutual exclusion, `MediaRecorder` session isolation, and recent-file project persistence; fixed Three.js texture/cloned-material & PNG canvas leaks, added sheet/manual truncation notices, precached `A/B/C1/C2` guide videos in `sw.js`, removed the unused `excel_exporter.js` / `861 KB` `xlsx.full.min.js` bundle, and unified the local `Noto Sans SC` font stack across `guide.html` and SVG renderers.
 
@@ -116,7 +123,7 @@ maycad-machining-tool/
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # Main app entry (v2.2.10, local importmap)
+    ├── index.html             # Main app entry (v2.3.0, local importmap)
     ├── guide.html             # Extensible installation guide library
     ├── style.css              # UI, mobile bottom sheets & @media print styles
     ├── manifest.json          # PWA manifest
