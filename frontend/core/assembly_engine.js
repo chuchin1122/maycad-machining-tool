@@ -139,7 +139,7 @@ function pointInExpandedOBB(pt, profile, tol = 1.0) {
   );
 }
 
-function findEndBlockerProfile(dstProfile, endName, excludeIds, profiles) {
+export function findEndBlockerProfile(dstProfile, endName, excludeIds, profiles) {
   const endPt = endName === 'start' ? dstProfile.start_xyz : dstProfile.end_xyz;
   const outDir = endName === 'start' ? scale(dstProfile.axis_y, -1) : dstProfile.axis_y;
   const probe = add(endPt, scale(outDir, 2.0));
@@ -838,7 +838,7 @@ function buildPhysicsDrivenSteps(profiles, allJoints, annotatedJoints, annotatio
   return { steps, subassemblies, spanAxis: closingSubs[0]?.capAxis || 'X' };
 }
 
-function evaluateAxisDecomposition(profiles, joints, spanAxis) {
+export function evaluateAxisDecomposition(profiles, joints, spanAxis) {
   const axisIdx = spanAxis === 'X' ? 0 : 2;
   const maxSec = profiles.reduce((m, p) => Math.max(m, Number(p.section_w || 0), Number(p.section_h || 0)), 30);
   const planeTol = Math.max(20, maxSec * 1.1);
@@ -1111,7 +1111,7 @@ function buildAxisSteps(subassemblies, annotatedJoints, dagEdges, jointsById, al
  * Split profiles into connected components using undirected BFS over rigid joints.
  * Sorted by profile count DESC, then bounding-box volume DESC.
  */
-function splitConnectedComponents(profiles, joints = []) {
+export function splitConnectedComponents(profiles, joints = []) {
   if (!profiles.length) return [];
   const byId = new Map(profiles.map((p) => [String(p.id), p]));
   const adj = new Map();
