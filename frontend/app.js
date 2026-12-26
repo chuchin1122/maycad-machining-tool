@@ -8,6 +8,7 @@ import { parseSceneText, computeBounds } from './core/scene_parser.js';
 import { detectJoints } from './core/joint_detector.js';
 import { compileMachining, getDefaultWhistleFaceCount, getProfileDisplaySpec, buildUnifiedPartIndex } from './core/compiler.js';
 import { buildAssemblyPlan } from './core/assembly_engine.js';
+import { solveAutoAnnotations } from './core/auto_annotator.js';
 import {
   computeStepFlyInOffsets,
   interpolateFlyIn,
@@ -48,6 +49,13 @@ const btnToggleXray = document.getElementById('btnToggleXray');
 const btnToggleJoints = document.getElementById('btnToggleJoints');
 const btnUndo = document.getElementById('btnUndo');
 const btnRedo = document.getElementById('btnRedo');
+const btnAutoAnnotate = document.getElementById('btnAutoAnnotate');
+const btnUndoAutoAnnotate = document.getElementById('btnUndoAutoAnnotate');
+const autoAnnotatePanelEl = document.getElementById('autoAnnotatePanel');
+const autoAnnotateBodyEl = document.getElementById('autoAnnotateBody');
+const btnCloseAutoAnnotate = document.getElementById('btnCloseAutoAnnotate');
+const btnCancelAutoAnnotate = document.getElementById('btnCancelAutoAnnotate');
+const btnApplyAutoAnnotate = document.getElementById('btnApplyAutoAnnotate');
 const btnBomModal = document.getElementById('btnBomModal');
 const btnExportProject = document.getElementById('btnExportProject');
 const projectDropdownEl = document.getElementById('projectDropdown');
@@ -185,7 +193,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xedf1f6);
 
 const camera = new THREE.PerspectiveCamera(45, 1, 10, 50000);
-camera.position.set(1800, 1600, 2200);
+// Default isometric camera direction (camera sits at left-front-above so main frame sits left and front faces right-forward)
+const DEFAULT_ISO_VIEW_DIR = new THREE.Vector3(-0.95, 0.55, 1.15).normalize();
+camera.position.set(-1800, 1600, 2200);
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -323,7 +333,7 @@ function fitCameraToBox3(cam, box, viewDir, fillRatio = 0.76) {
   if (!cam || !box || box.isEmpty()) return null;
   const target = box.getCenter(new THREE.Vector3());
   const dir = viewDir.clone().normalize();
-  if (dir.lengthSq() < 1e-8) dir.set(0.85, 0.56, 1.12).normalize();
+  if (dir.lengthSq() < 1e-8) dir.copy(DEFAULT_ISO_VIEW_DIR);
 
   const worldUp = Math.abs(dir.y) > 0.99 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
   const right = new THREE.Vector3().crossVectors(worldUp, dir).normalize();
@@ -1257,6 +1267,7 @@ function rebuildJointAndAnnotationVisuals() {
     const ring = new THREE.Mesh(ringGeom, ringMat);
     ring.position.set(...j.contact_point_xyz);
     ring.renderOrder = 899;
+    ring.userData.jointId = j.joint_id;
     jointsGroup.add(ring);
 
     const dotMat = new THREE.MeshBasicMaterial({
@@ -1268,6 +1279,7 @@ function rebuildJointAndAnnotationVisuals() {
     const dot = new THREE.Mesh(visDotGeom, dotMat);
     dot.position.set(...j.contact_point_xyz);
     dot.renderOrder = 900;
+    dot.userData.jointId = j.joint_id;
     jointsGroup.add(dot);
 
     visualByJointId.set(j.joint_id, { dot, ring, baseColor });
@@ -1280,12 +1292,14 @@ function rebuildJointAndAnnotationVisuals() {
     if (processKey === 'countersunk_long_screw') {
       if (dstP) {
         const { group, pickables } = buildRealisticScrew(j, dstP, baseColor, isSel || isHov, 'long', isOccluded);
+        group.userData.jointId = j.joint_id;
         annotationsGroup.add(group);
         pickableJointObjects.push(...pickables);
       }
     } else if (processKey === 'through_short_screw_fastener') {
       if (dstP) {
         const { group, pickables } = buildRealisticScrew(j, dstP, baseColor, isSel || isHov, 'short', isOccluded);
+        group.userData.jointId = j.joint_id;
         annotationsGroup.add(group);
         pickableJointObjects.push(...pickables);
       }
@@ -1328,6 +1342,7 @@ function rebuildJointAndAnnotationVisuals() {
             .addScaledVector(fi.normal, fi.halfDist + 3.0);
           ringCenters.push(pos);
           const { group, pickables } = buildWhistleMarkerAssembly(pos, fi.normal, ringColor, isSel || isHov, j, wScale);
+          group.userData.jointId = j.joint_id;
           annotationsGroup.add(group);
           pickableJointObjects.push(...pickables);
         }
@@ -1342,12 +1357,14 @@ function rebuildJointAndAnnotationVisuals() {
           });
           const linkLine = new THREE.Line(lineGeom, lineMat);
           linkLine.renderOrder = 909;
+          linkLine.userData.jointId = j.joint_id;
           annotationsGroup.add(linkLine);
         }
       }
     } else if (dstP) {
       // Subtle clickable outer stub arrow on dst_opposite_face for unannotated joints
       const { group, pickables } = buildOuterArrow(j, dstP, displayColor, isSel || isHov, isOccluded);
+      group.userData.jointId = j.joint_id;
       jointsGroup.add(group);
       pickableJointObjects.push(...pickables);
     }
@@ -1370,6 +1387,9 @@ function rebuildJointAndAnnotationVisuals() {
   const showMarkers = jointsVisible && !assemblyMode;
   jointsGroup.visible = showMarkers;
   annotationsGroup.visible = showMarkers;
+  if (typeof applyAutoAnnotateSpotlight === 'function') {
+    applyAutoAnnotateSpotlight({ syncProfiles: false });
+  }
 }
 
 function buildSceneFromPayload(payload, resetCamera = true) {
@@ -1437,7 +1457,7 @@ function fitCameraToBounds(bounds) {
   const maxDim = Math.max(size.x, size.y, size.z, 200);
   const fovRad = THREE.MathUtils.degToRad(camera.fov);
   const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.42;
-  const dir = new THREE.Vector3(0.95, 0.55, 1.15).normalize();
+  const dir = DEFAULT_ISO_VIEW_DIR.clone();
   camera.position.copy(center).addScaledVector(dir, dist);
   camera.near = 10;
   camera.far = 50000;
@@ -1676,6 +1696,9 @@ function updateProfileMaterials() {
         child.material.opacity = xrayEnabled ? (idx === 0 ? 0.55 : 0.3) : (idx === 0 ? 0.95 : 0.6);
       }
     });
+  }
+  if (typeof applyAutoAnnotateSpotlight === 'function' && isAutoAnnotateSpotlightActive()) {
+    applyAutoAnnotateSpotlight({ syncProfiles: true, skipFallbackUpdate: true });
   }
   updateStartMarker();
 }
@@ -2731,8 +2754,12 @@ btnToggleJoints.addEventListener('click', () => {
 
 btnUndo.addEventListener('click', () => {
   if (!undoStack.length) return;
+  if (autoAnnState.open) cancelAutoAnnotatePanel({ silent: true });
   redoStack.push(snapshotState());
   restoreSnapshot(undoStack.pop());
+  if (autoAnnotateUndoEntry && undoStack.length < autoAnnotateUndoEntry.expectedUndoLen) {
+    clearAutoAnnotateUndoEntry();
+  }
 });
 
 btnRedo.addEventListener('click', () => {
@@ -3124,7 +3151,47 @@ if (projectDropdownBtnEl) {
 document.addEventListener('click', (e) => {
   if (projectDropdownEl && !projectDropdownEl.contains(e.target)) closeProjectDropdown();
 });
-if (pmOpenProject) pmOpenProject.addEventListener('click', () => { closeProjectDropdown(); projectInputEl.click(); });
+let lastOpenedFileHandle = null;
+let bypassNativeOpenPicker = false;
+
+async function pickLocalFileWithHandle(fallbackInputEl) {
+  if (typeof window.showOpenFilePicker !== 'function') {
+    if (fallbackInputEl) {
+      bypassNativeOpenPicker = true;
+      fallbackInputEl.click();
+      bypassNativeOpenPicker = false;
+    }
+    return;
+  }
+  try {
+    const [handle] = await window.showOpenFilePicker({
+      multiple: false,
+      types: [
+        {
+          description: 'MayCAD 工程与场景',
+          accept: { 'application/octet-stream': ['.scene', '.mctool', '.txt', '.json'] },
+        },
+      ],
+    });
+    if (!handle) return;
+    const file = await handle.getFile();
+    lastOpenedFileHandle = handle;
+    await openAnyFile(file);
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    console.warn('showOpenFilePicker unavailable, falling back to input:', err);
+    if (fallbackInputEl) {
+      bypassNativeOpenPicker = true;
+      fallbackInputEl.click();
+      bypassNativeOpenPicker = false;
+    }
+  }
+}
+
+if (pmOpenProject) pmOpenProject.addEventListener('click', () => {
+  closeProjectDropdown();
+  pickLocalFileWithHandle(projectInputEl);
+});
 if (pmUpdateScene) pmUpdateScene.addEventListener('click', () => {
   closeProjectDropdown();
   if (!currentPayload) { alert('请先打开一个已标注的 .mctool 或 .scene 文件。'); return; }
@@ -3134,7 +3201,7 @@ if (pmExportRawScene) pmExportRawScene.addEventListener('click', () => { closePr
 if (btnCloseSaveMctool) btnCloseSaveMctool.addEventListener('click', () => saveMctoolModalEl?.classList.add('hidden'));
 if (saveMctoolModalEl) saveMctoolModalEl.addEventListener('click', (e) => { if (e.target === saveMctoolModalEl) saveMctoolModalEl.classList.add('hidden'); });
 if (btnConfirmExportMctool) {
-  btnConfirmExportMctool.addEventListener('click', () => {
+  btnConfirmExportMctool.addEventListener('click', async () => {
     if (!currentPayload || !rawSceneText) return;
     try {
       const sanitize = Boolean(chkMctoolSanitizeEl?.checked);
@@ -3149,7 +3216,45 @@ if (btnConfirmExportMctool) {
         sanitize,
       });
       const text = serializeMctoolBundle(bundle);
-      downloadBlob(new Blob([text], { type: 'application/json;charset=utf-8' }), outName);
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+
+      if (typeof window.showSaveFilePicker === 'function') {
+        try {
+          const baseOpts = {
+            suggestedName: outName,
+            startIn: lastOpenedFileHandle || 'documents',
+            types: [
+              {
+                description: 'MayCAD 加工工程 (.mctool)',
+                accept: { 'application/octet-stream': ['.mctool'] },
+              },
+            ],
+          };
+          let handle;
+          try {
+            handle = await window.showSaveFilePicker(baseOpts);
+          } catch (pickErr) {
+            if (pickErr?.name === 'AbortError') return;
+            if (baseOpts.startIn !== 'documents') {
+              handle = await window.showSaveFilePicker({ ...baseOpts, startIn: 'documents' });
+            } else {
+              throw pickErr;
+            }
+          }
+          const writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          lastOpenedFileHandle = handle;
+          saveMctoolModalEl?.classList.add('hidden');
+          showToast(sanitize ? `已脱敏保存：${handle.name || outName}` : `已保存工程：${handle.name || outName}`);
+          return;
+        } catch (fsErr) {
+          if (fsErr?.name === 'AbortError') return;
+          console.warn('showSaveFilePicker fallback to download:', fsErr);
+        }
+      }
+
+      downloadBlob(blob, outName);
       saveMctoolModalEl?.classList.add('hidden');
       showToast(sanitize ? `已脱敏导出：${outName}` : `已导出单文件工程：${outName}`);
     } catch (err) {
@@ -3208,6 +3313,9 @@ function applyLoadedModel(payload, filename = '') {
   customItems = buildSeriesDefaultExtras(inferPrimarySeries(payload.model), orderMeta.profile_finish);
   lastFrameSnapshotUrl = '';
   lastSheetPages = [];
+  if (typeof clearAutoAnnotateOnModelChange === 'function') {
+    clearAutoAnnotateOnModelChange();
+  }
   undoStack = [];
   redoStack = [];
   updateUndoButtons();
@@ -3440,6 +3548,7 @@ if (updateSceneInputEl) {
 }
 
 async function loadSample(filename) {
+  lastOpenedFileHandle = null;
   const sampleMeta = cachedSamplesList.find((s) => s.filename === filename);
   const displayLabel = sampleMeta?.label || filename;
   showStatusOk(`正在加载 ${displayLabel}...`);
@@ -3513,6 +3622,13 @@ async function uploadSceneFile(file) {
     alert(msg);
   }
 }
+fileInputEl.addEventListener('click', (e) => {
+  if (bypassNativeOpenPicker) return;
+  if (typeof window.showOpenFilePicker === 'function') {
+    e.preventDefault();
+    pickLocalFileWithHandle(fileInputEl);
+  }
+});
 fileInputEl.addEventListener('change', (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
@@ -4090,6 +4206,7 @@ function renderAssemblyOverlay() {
 
 function enterAssemblyMode() {
   if (!currentPayload || assemblyMode) return;
+  if (autoAnnState.open) cancelAutoAnnotatePanel({ silent: true });
   if (previewMode) exitPreviewMode();
   assemblyMode = true;
   asmSavedState = {
@@ -6206,6 +6323,7 @@ function gotoPreviewStep(idx) {
 
 function enterPreviewMode() {
   if (!currentPayload || previewMode) return;
+  if (autoAnnState.open) cancelAutoAnnotatePanel({ silent: true });
   if (assemblyMode) exitAssemblyMode();
   previewMode = true;
   previewSavedState = {
@@ -6865,6 +6983,7 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
 
 function renderManualPreview() {
   if (!currentPayload || !compileResult) return;
+  if (autoAnnState.open) cancelAutoAnnotatePanel({ silent: true });
   // Exit preview / assembly modes first so the manual cover snapshot captures the complete intact frame
   let exitedMode = false;
   if (previewMode) {
@@ -7133,6 +7252,487 @@ if (previewBarEl) {
     });
   });
 }
+
+/* ============================================================================
+   自动标注：非阻塞实时 3D 预览、多成品分选、显性一键撤销与无解死角高亮
+   ============================================================================ */
+let autoAnnState = {
+  open: false,
+  mode: 'fill_empty',
+  isolateActiveAssembly: true,
+  beforeSnapshot: null,
+  beforeAnnotations: {},
+  result: null,
+  activeAsmId: null,
+  selectedByAsm: {},
+};
+let autoAnnotateUndoEntry = null; // { snapBefore, expectedUndoLen, count }
+
+function isAutoAnnotateSpotlightActive() {
+  return Boolean(
+    autoAnnState.open &&
+    autoAnnState.isolateActiveAssembly &&
+    (autoAnnState.result?.assemblies?.length || 0) > 1
+  );
+}
+
+function applyAutoAnnotateSpotlight({ syncProfiles = true, skipFallbackUpdate = false } = {}) {
+  const active = isAutoAnnotateSpotlightActive();
+  const assemblies = autoAnnState.result?.assemblies || [];
+  const activeAsm = active
+    ? (assemblies.find((a) => a.assembly_id === autoAnnState.activeAsmId) || assemblies[0])
+    : null;
+  const activeProfileIds = activeAsm ? new Set((activeAsm.profile_ids || []).map(String)) : null;
+  const activeJointIds = activeAsm ? new Set((activeAsm.joint_ids || []).map(String)) : null;
+
+  // Toggle visibility of joint dots, outer arrows, screws & whistle markers per assembly
+  for (const grp of [jointsGroup, annotationsGroup]) {
+    for (const child of grp.children) {
+      if (child.userData?.jointId !== undefined) {
+        child.visible = activeJointIds ? activeJointIds.has(String(child.userData.jointId)) : true;
+      }
+    }
+  }
+
+  if (!syncProfiles) return;
+
+  if (active && activeProfileIds) {
+    for (const m of profileMeshes) {
+      const isCur = activeProfileIds.has(String(m.userData.id));
+      m.visible = true;
+      m.material.visible = true;
+      m.material.color.setHex(COLORS.profileDefault);
+      m.material.transparent = !isCur;
+      m.material.opacity = isCur ? 1.0 : 0.12;
+      m.material.depthWrite = isCur;
+      m.material.needsUpdate = true;
+      m.children.forEach((child, idx) => {
+        if (child.userData?.isSlotStrips) {
+          child.visible = true;
+          const seenMats = new Set();
+          child.children.forEach((strip) => {
+            if (strip.material && !seenMats.has(strip.material)) {
+              seenMats.add(strip.material);
+              strip.material.transparent = true;
+              strip.material.opacity = isCur ? 0.92 : 0.08;
+              strip.material.depthWrite = isCur;
+            }
+          });
+        } else if (child.material) {
+          child.visible = true;
+          if (idx === 0 && child.material.color) {
+            child.material.color.setHex(COLORS.edgeDefault);
+          }
+          child.material.transparent = true;
+          child.material.opacity = isCur ? 0.95 : 0.16;
+        }
+      });
+    }
+  } else if (!skipFallbackUpdate) {
+    // Full clean restore respecting original xrayEnabled & selection colors
+    updateProfileMaterials();
+  }
+}
+
+function clearAutoAnnotateUndoEntry() {
+  autoAnnotateUndoEntry = null;
+  if (btnUndoAutoAnnotate) {
+    btnUndoAutoAnnotate.classList.add('hidden');
+    btnUndoAutoAnnotate.textContent = '撤销本次自动标注';
+  }
+}
+
+function clearAutoAnnotateOnModelChange() {
+  if (autoAnnState.open) {
+    autoAnnState.open = false;
+    if (autoAnnotatePanelEl) autoAnnotatePanelEl.classList.add('hidden');
+    if (btnAutoAnnotate) btnAutoAnnotate.classList.remove('active');
+  }
+  autoAnnState = {
+    open: false,
+    mode: 'fill_empty',
+    isolateActiveAssembly: true,
+    beforeSnapshot: null,
+    beforeAnnotations: {},
+    result: null,
+    activeAsmId: null,
+    selectedByAsm: {},
+  };
+  applyAutoAnnotateSpotlight({ syncProfiles: true });
+  clearAutoAnnotateUndoEntry();
+}
+
+function countAnnotationChanges(prevMap, nextMap) {
+  const keys = new Set([...Object.keys(prevMap || {}), ...Object.keys(nextMap || {})]);
+  let diff = 0;
+  for (const k of keys) {
+    if (JSON.stringify(prevMap?.[k] ?? null) !== JSON.stringify(nextMap?.[k] ?? null)) diff += 1;
+  }
+  return diff;
+}
+
+function getSelectedSolutionForAsm(asm) {
+  if (!asm?.solutions?.length) return null;
+  const pickId = autoAnnState.selectedByAsm[asm.assembly_id] || asm.recommended_solution_id;
+  return asm.solutions.find((s) => s.id === pickId) || asm.solutions[0];
+}
+
+function buildMergedAutoAnnotations() {
+  const merged = JSON.parse(JSON.stringify(autoAnnState.beforeAnnotations || {}));
+  const assemblies = autoAnnState.result?.assemblies || [];
+  if (autoAnnState.mode === 'overwrite_all') {
+    for (const k of Object.keys(merged)) delete merged[k];
+  }
+  for (const asm of assemblies) {
+    const sol = getSelectedSolutionForAsm(asm);
+    if (!sol) continue;
+    // Clear previous entries inside this assembly before applying selected solution in overwrite_all
+    if (autoAnnState.mode === 'overwrite_all') {
+      for (const jid of asm.joint_ids || []) delete merged[jid];
+    }
+    for (const [jid, ann] of Object.entries(sol.assignments || {})) {
+      merged[jid] = JSON.parse(JSON.stringify(ann));
+    }
+  }
+  return merged;
+}
+
+function applyAutoAnnotateLivePreview() {
+  if (!autoAnnState.open || !currentPayload) return;
+  annotations = buildMergedAutoAnnotations();
+  refreshCompiled();
+}
+
+function focusOnAssemblyProfiles(profileIds) {
+  if (!Array.isArray(profileIds) || !profileIds.length) return;
+  const idSet = new Set(profileIds.map(String));
+  const box = new THREE.Box3();
+  let count = 0;
+  for (const m of profileMeshes) {
+    if (!idSet.has(String(m.userData.id))) continue;
+    const p = m.userData.data;
+    if (!p) continue;
+    const halfSec = Math.max(Number(p.width_mm) || 0, Number(p.height_mm) || 0, Number(p.series) || 40) * 0.55;
+    box.expandByPoint(new THREE.Vector3(p.start_xyz[0] - halfSec, p.start_xyz[1] - halfSec, p.start_xyz[2] - halfSec));
+    box.expandByPoint(new THREE.Vector3(p.start_xyz[0] + halfSec, p.start_xyz[1] + halfSec, p.start_xyz[2] + halfSec));
+    box.expandByPoint(new THREE.Vector3(p.end_xyz[0] - halfSec, p.end_xyz[1] - halfSec, p.end_xyz[2] - halfSec));
+    box.expandByPoint(new THREE.Vector3(p.end_xyz[0] + halfSec, p.end_xyz[1] + halfSec, p.end_xyz[2] + halfSec));
+    count += 1;
+  }
+  if (!count) return;
+  const viewDir = DEFAULT_ISO_VIEW_DIR.clone();
+  const prevNear = camera.near;
+  const prevFar = camera.far;
+  const fit = fitCameraToBox3(camera, box, viewDir, 0.72);
+  if (fit) {
+    controls.target.copy(fit.target);
+    camera.position.copy(fit.position);
+    camera.near = Math.min(prevNear, camera.near);
+    camera.far = Math.max(prevFar, camera.far);
+    camera.updateProjectionMatrix();
+    controls.update();
+  }
+}
+
+function runAutoAnnotateSolve(mode) {
+  if (!currentPayload) return;
+  autoAnnState.mode = mode === 'overwrite_all' ? 'overwrite_all' : 'fill_empty';
+  const result = solveAutoAnnotations(
+    { model: currentPayload.model, joints: currentPayload.joints || [] },
+    autoAnnState.beforeAnnotations,
+    { mode: autoAnnState.mode, maxIterations: 3 }
+  );
+  autoAnnState.result = result;
+  autoAnnState.selectedByAsm = {};
+  for (const asm of result.assemblies || []) {
+    autoAnnState.selectedByAsm[asm.assembly_id] = asm.recommended_solution_id || asm.solutions?.[0]?.id || null;
+  }
+  if (!result.assemblies.some((a) => a.assembly_id === autoAnnState.activeAsmId)) {
+    autoAnnState.activeAsmId = result.assemblies?.[0]?.assembly_id || null;
+  }
+  renderAutoAnnotatePanel();
+  applyAutoAnnotateLivePreview();
+  applyAutoAnnotateSpotlight({ syncProfiles: true });
+}
+
+function renderAutoAnnotatePanel() {
+  if (!autoAnnotateBodyEl || !autoAnnState.result) return;
+  const assemblies = autoAnnState.result.assemblies || [];
+  const activeAsm = assemblies.find((a) => a.assembly_id === autoAnnState.activeAsmId) || assemblies[0];
+  const isMultiAsm = assemblies.length > 1;
+
+  // Aggregated summary across currently selected solution of each assembly
+  let totConflicts = 0;
+  let totCompileConflicts = 0;
+  let totA = 0, totB = 0, totC1 = 0, totC2 = 0, totUnres = 0;
+  for (const asm of assemblies) {
+    const sol = getSelectedSolutionForAsm(asm);
+    if (!sol) continue;
+    totConflicts += Number(sol.conflict_count || 0);
+    totCompileConflicts += Number(sol.compile_conflicts || 0);
+    totA += Number(sol.counts?.A || 0);
+    totB += Number(sol.counts?.B || 0);
+    totC1 += Number(sol.counts?.C1 || 0);
+    totC2 += Number(sol.counts?.C2 || 0);
+    totUnres += Number(sol.unresolved_joint_ids?.length || 0);
+  }
+
+  const modeHtml = `<div class="auto-ann-mode-seg" role="group" aria-label="自动标注模式">
+    <button type="button" class="auto-ann-mode-btn${autoAnnState.mode === 'fill_empty' ? ' active' : ''}" data-aa-mode="fill_empty">仅补全未标注</button>
+    <button type="button" class="auto-ann-mode-btn${autoAnnState.mode === 'overwrite_all' ? ' active' : ''}" data-aa-mode="overwrite_all">清空并全量重标</button>
+  </div>`;
+
+  const sumBadgeCls = totConflicts === 0 ? 'ok' : 'warn';
+  const sumBadgeTxt = totConflicts === 0
+    ? '0 冲突'
+    : (totCompileConflicts > 0 ? `${totConflicts} 冲突（孔距/编译 ${totCompileConflicts}）` : `${totConflicts} 冲突`);
+  const summaryHtml = `<div class="auto-ann-summary">
+    <div class="auto-ann-summary-top">
+      <span class="auto-ann-pill ${sumBadgeCls}">${escHtml(sumBadgeTxt)}</span>
+      <button type="button" class="auto-ann-reset-btn" data-aa-reset-rec="1">全部恢复推荐最优</button>
+    </div>
+    <div class="auto-ann-summary-counts">
+      <span><i class="auto-ann-dot a"></i>A ${escHtml(totA)}</span>
+      <span><i class="auto-ann-dot b"></i>B ${escHtml(totB)}</span>
+      <span><i class="auto-ann-dot c"></i>C1 ${escHtml(totC1)} · C2 ${escHtml(totC2)}</span>
+      ${totUnres > 0 ? `<span style="color:#f87171;font-weight:700">未解 ${escHtml(totUnres)}</span>` : ''}
+    </div>
+  </div>`;
+
+  const asmTabsHtml = isMultiAsm
+    ? `<div class="auto-ann-asm-row">
+        <div class="auto-ann-asm-tabs" role="tablist" aria-label="选择独立成品">
+          ${assemblies
+            .map((asm) => {
+              const isAct = asm.assembly_id === activeAsm?.assembly_id;
+              const shortName = String(asm.assembly_name || asm.assembly_id).replace(/（.*）/, '');
+              return `<button type="button" class="auto-ann-asm-tab${isAct ? ' active' : ''}" data-aa-asm="${escHtml(asm.assembly_id)}" title="${escHtml(asm.assembly_name)}（点击切换并聚焦 3D）">${escHtml(shortName)}</button>`;
+            })
+            .join('')}
+        </div>
+        <label class="auto-ann-isolate-toggle" title="仅高亮显示当前所选成品，将其余成品淡化为半透明参照">
+          <input type="checkbox" class="bom-check" data-aa-isolate="1" ${autoAnnState.isolateActiveAssembly ? 'checked' : ''} />
+          <span>淡化其他成品</span>
+        </label>
+      </div>`
+    : '';
+
+  const curSol = activeAsm ? getSelectedSolutionForAsm(activeAsm) : null;
+  const cardsHtml = (activeAsm?.solutions || [])
+    .map((sol) => {
+      const isAct = sol.id === curSol?.id;
+      const isRec = sol.id === activeAsm.recommended_solution_id;
+      const axisLabel = sol.recommended_axis === 'Z' ? '前中后' : '左中右';
+      const badgeCls = sol.conflict_count === 0 ? 'ok' : 'warn';
+      const badgeTxt = sol.conflict_count === 0 ? '0 冲突' : `${sol.conflict_count} 冲突`;
+      return `<button type="button" class="auto-ann-card${isAct ? ' active' : ''}" data-aa-sol="${escHtml(sol.id)}">
+        <div class="auto-ann-card-head">
+          <span class="auto-ann-card-title">
+            <span>${escHtml(sol.label)}</span>
+            ${isRec ? '<span class="auto-ann-pill rec">推荐</span>' : ''}
+          </span>
+          <span class="auto-ann-pill ${badgeCls}">${escHtml(badgeTxt)}</span>
+        </div>
+        <div class="auto-ann-card-counts">
+          <span><i class="auto-ann-dot a"></i>A ${escHtml(sol.counts?.A ?? 0)}</span>
+          <span><i class="auto-ann-dot b"></i>B ${escHtml(sol.counts?.B ?? 0)}</span>
+          <span><i class="auto-ann-dot c"></i>C1 ${escHtml(sol.counts?.C1 ?? 0)}</span>
+          <span><i class="auto-ann-dot c"></i>C2 ${escHtml(sol.counts?.C2 ?? 0)}</span>
+        </div>
+        <div class="auto-ann-card-meta">件号 ${escHtml(sol.unique_part_types ?? 0)} 种 · 对称 ${escHtml(Math.round((sol.symmetry_score ?? 0) * 100))}% · 方向 ${escHtml(axisLabel)}${sol.compile_conflicts > 0 ? ` · 孔距/编译 ${escHtml(sol.compile_conflicts)}` : ''}</div>
+        <div class="auto-ann-card-desc">${escHtml(sol.description || '')}</div>
+      </button>`;
+    })
+    .join('');
+
+  const deadEnds = curSol?.unresolved_joint_ids || [];
+  const deadEndHtml = deadEnds.length > 0
+    ? `<div class="auto-ann-deadend">
+        <div class="auto-ann-deadend-title">⚠ 发现 ${escHtml(deadEnds.length)} 处无解死角（点击定位人工处理）</div>
+        ${deadEnds
+          .map(
+            (item) => `<button type="button" class="auto-ann-deadend-item" data-aa-focus-joint="${escHtml(item.joint_id)}"><strong>${escHtml(item.joint_id)}</strong>：${escHtml(item.reason)}</button>`
+          )
+          .join('')}
+      </div>`
+    : '';
+
+  autoAnnotateBodyEl.innerHTML = `${modeHtml}${summaryHtml}${asmTabsHtml}<div class="auto-ann-cards">${cardsHtml}</div>${deadEndHtml}`;
+
+  autoAnnotateBodyEl.querySelectorAll('[data-aa-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextMode = btn.dataset.aaMode;
+      if (nextMode === autoAnnState.mode) return;
+      runAutoAnnotateSolve(nextMode);
+    });
+  });
+
+  const resetRecBtn = autoAnnotateBodyEl.querySelector('[data-aa-reset-rec]');
+  if (resetRecBtn) {
+    resetRecBtn.addEventListener('click', () => {
+      for (const asm of autoAnnState.result?.assemblies || []) {
+        autoAnnState.selectedByAsm[asm.assembly_id] = asm.recommended_solution_id || asm.solutions?.[0]?.id || null;
+      }
+      renderAutoAnnotatePanel();
+      applyAutoAnnotateLivePreview();
+      showToast('已全部恢复推荐最优方案');
+    });
+  }
+
+  autoAnnotateBodyEl.querySelectorAll('[data-aa-asm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const asmId = btn.dataset.aaAsm;
+      autoAnnState.activeAsmId = asmId;
+      renderAutoAnnotatePanel();
+      applyAutoAnnotateSpotlight({ syncProfiles: true });
+      const targetAsm = (autoAnnState.result?.assemblies || []).find((a) => a.assembly_id === asmId);
+      if (targetAsm) focusOnAssemblyProfiles(targetAsm.profile_ids);
+    });
+  });
+
+  const isolateChk = autoAnnotateBodyEl.querySelector('[data-aa-isolate]');
+  if (isolateChk) {
+    isolateChk.addEventListener('change', () => {
+      autoAnnState.isolateActiveAssembly = Boolean(isolateChk.checked);
+      applyAutoAnnotateSpotlight({ syncProfiles: true });
+    });
+  }
+
+  autoAnnotateBodyEl.querySelectorAll('[data-aa-sol]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!activeAsm) return;
+      autoAnnState.selectedByAsm[activeAsm.assembly_id] = btn.dataset.aaSol;
+      renderAutoAnnotatePanel();
+      applyAutoAnnotateLivePreview();
+    });
+  });
+
+  autoAnnotateBodyEl.querySelectorAll('[data-aa-focus-joint]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const jid = btn.dataset.aaFocusJoint;
+      const jObj = (currentPayload?.joints || []).find((x) => x.joint_id === jid);
+      if (!jObj) return;
+      selectedProfileId = null;
+      selectedJointIds = new Set([jid]);
+      jointsVisible = true;
+      jointsGroup.visible = true;
+      annotationsGroup.visible = true;
+      updateToggleButtons();
+      rebuildJointAndAnnotationVisuals();
+      if (Array.isArray(jObj.contact_point_xyz)) focusOnPoint(jObj.contact_point_xyz);
+      showToast(`已定位死角节点 ${jid}`);
+    });
+  });
+}
+
+function openAutoAnnotatePanel() {
+  if (!currentPayload) {
+    showToast('请先打开 .scene 或 .mctool 文件');
+    return;
+  }
+  if (autoAnnState.open) {
+    cancelAutoAnnotatePanel();
+    return;
+  }
+  if (previewMode) exitPreviewMode();
+  if (assemblyMode) exitAssemblyMode();
+  if (!jointsVisible) {
+    jointsVisible = true;
+    jointsGroup.visible = true;
+    annotationsGroup.visible = true;
+    updateToggleButtons();
+  }
+  autoAnnState.open = true;
+  autoAnnState.beforeSnapshot = snapshotState();
+  autoAnnState.beforeAnnotations = JSON.parse(JSON.stringify(annotations || {}));
+  autoAnnState.activeAsmId = null;
+  if (autoAnnotatePanelEl) autoAnnotatePanelEl.classList.remove('hidden');
+  if (btnAutoAnnotate) btnAutoAnnotate.classList.add('active');
+  runAutoAnnotateSolve('fill_empty');
+  applyAutoAnnotateSpotlight({ syncProfiles: true });
+  const initAsms = autoAnnState.result?.assemblies || [];
+  if (initAsms.length > 1) {
+    const activeAsm = initAsms.find((a) => a.assembly_id === autoAnnState.activeAsmId) || initAsms[0];
+    if (activeAsm?.profile_ids?.length) focusOnAssemblyProfiles(activeAsm.profile_ids);
+  }
+}
+
+function cancelAutoAnnotatePanel({ silent = false } = {}) {
+  if (!autoAnnState.open) return;
+  const snap = autoAnnState.beforeSnapshot;
+  autoAnnState.open = false;
+  if (autoAnnotatePanelEl) autoAnnotatePanelEl.classList.add('hidden');
+  if (btnAutoAnnotate) btnAutoAnnotate.classList.remove('active');
+  autoAnnState.beforeSnapshot = null;
+  autoAnnState.beforeAnnotations = {};
+  autoAnnState.result = null;
+  autoAnnState.selectedByAsm = {};
+  if (snap) restoreSnapshot(snap);
+  applyAutoAnnotateSpotlight({ syncProfiles: true });
+  if (!silent) showToast('已取消自动标注，恢复原状态');
+}
+
+function applyAutoAnnotatePanel() {
+  if (!autoAnnState.open || !currentPayload) return;
+  const beforeSnap = autoAnnState.beforeSnapshot;
+  const beforeAnns = autoAnnState.beforeAnnotations || {};
+  const merged = buildMergedAutoAnnotations();
+  const changedCount = countAnnotationChanges(beforeAnns, merged);
+
+  autoAnnState.open = false;
+  if (autoAnnotatePanelEl) autoAnnotatePanelEl.classList.add('hidden');
+  if (btnAutoAnnotate) btnAutoAnnotate.classList.remove('active');
+  autoAnnState.beforeSnapshot = null;
+  autoAnnState.beforeAnnotations = {};
+  autoAnnState.result = null;
+  autoAnnState.selectedByAsm = {};
+
+  if (changedCount === 0) {
+    if (beforeSnap) restoreSnapshot(beforeSnap);
+    applyAutoAnnotateSpotlight({ syncProfiles: true });
+    showToast('当前标注无需变更');
+    return;
+  }
+
+  // Push single atomic undo step so Ctrl+Z or the explicit undo button reverts the entire batch
+  undoStack.push(beforeSnap);
+  if (undoStack.length > 60) undoStack.shift();
+  redoStack = [];
+  annotations = merged;
+  autoAnnotateUndoEntry = {
+    snapBefore: beforeSnap,
+    expectedUndoLen: undoStack.length,
+    count: changedCount,
+  };
+  if (btnUndoAutoAnnotate) {
+    btnUndoAutoAnnotate.textContent = `撤销本次自动标注（${changedCount} 处）`;
+    btnUndoAutoAnnotate.classList.remove('hidden');
+  }
+  updateUndoButtons();
+  refreshCompiled();
+  applyAutoAnnotateSpotlight({ syncProfiles: true });
+  const finalConflicts = compileResult?.stats?.conflict_count ?? 0;
+  showToast(`已应用自动标注（${changedCount} 处变更，编译冲突 ${finalConflicts} 处，可点撤销或按 Ctrl+Z）`, 4000);
+}
+
+function undoLastAutoAnnotate() {
+  if (!autoAnnotateUndoEntry) return;
+  const { snapBefore, expectedUndoLen } = autoAnnotateUndoEntry;
+  if (autoAnnState.open) cancelAutoAnnotatePanel({ silent: true });
+  if (undoStack.length === expectedUndoLen && undoStack[undoStack.length - 1] === snapBefore) {
+    undoStack.pop();
+  }
+  redoStack = [];
+  clearAutoAnnotateUndoEntry();
+  restoreSnapshot(snapBefore);
+  showToast('已撤销本次自动标注');
+}
+
+if (btnAutoAnnotate) btnAutoAnnotate.addEventListener('click', openAutoAnnotatePanel);
+if (btnCloseAutoAnnotate) btnCloseAutoAnnotate.addEventListener('click', () => cancelAutoAnnotatePanel());
+if (btnCancelAutoAnnotate) btnCancelAutoAnnotate.addEventListener('click', () => cancelAutoAnnotatePanel());
+if (btnApplyAutoAnnotate) btnApplyAutoAnnotate.addEventListener('click', applyAutoAnnotatePanel);
+if (btnUndoAutoAnnotate) btnUndoAutoAnnotate.addEventListener('click', undoLastAutoAnnotate);
 
 init().catch((err) => {
   statusTextEl.textContent = `初始化失败: ${err.message}`;

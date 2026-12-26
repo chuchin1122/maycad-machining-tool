@@ -36,7 +36,7 @@
   <div class="app-shell">
     <!-- Top toolbar -->
     <header class="toolbar">
-      <div class="brand">MayCAD <span class="brand-sub">加工标注</span> <span class="badge">v2.3.0</span></div>
+      <div class="brand">MayCAD <span class="brand-sub">加工标注</span> <span class="badge">v2.4.0</span></div>
       <div class="toolbar-group">
         <label class="btn btn-accent-outline" title="打开本地 .mctool 工程文件或 MayCAD .scene 图纸（也可直接拖入视口）">
           打开文件
@@ -98,7 +98,7 @@
       <button id="btnMobileMenu" class="mobile-icon-btn" type="button" aria-label="工具与工程菜单">☰</button>
       <button id="mobileFileTitleBtn" class="mobile-title-btn" type="button" title="切换或打开最近文件">
         <span id="mobileFileTitle" class="mobile-file-title">未加载文件</span>
-        <span class="badge mobile-badge">v2.3.0</span>
+        <span class="badge mobile-badge">v2.4.0</span>
       </button>
       <button id="mThemeToggleBtn" class="mobile-icon-btn theme-toggle-btn" type="button" aria-label="切换浅色主题" title="切换浅色主题" data-theme-toggle>
         <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -118,6 +118,9 @@
       <button class="brush-btn active" data-brush="inspect">查看/选择</button>
       <div id="processBrushSlots" class="brush-slots"></div>
       <button class="brush-btn brush-erase" data-brush="erase">清除标注</button>
+      <span class="brush-divider" aria-hidden="true"></span>
+      <button id="btnAutoAnnotate" class="brush-btn brush-auto-btn" type="button" title="自动求解零冲突、高长螺丝占比的标注方案（非阻塞 3D 实时预览）">自动标注</button>
+      <button id="btnUndoAutoAnnotate" class="brush-btn brush-auto-undo hidden" type="button" title="一键还原本次自动标注前的完整标注状态（也可按 Ctrl+Z）">撤销本次自动标注</button>
       <span id="brushHint" class="brush-hint">当前为查看模式：点击节点或型材查看详情，或切换上方工艺画笔连续点击标注</span>
     </nav>
 
@@ -129,6 +132,24 @@
           <button id="btnToggleXray" class="btn toggle-btn" type="button">半透明: 关</button>
           <button id="btnToggleJoints" class="btn toggle-btn active" type="button">节点: 显示</button>
         </div>
+        <aside id="autoAnnotatePanel" class="auto-ann-panel hidden" role="dialog" aria-label="自动标注方案预览">
+          <div class="auto-ann-head">
+            <div class="auto-ann-title-wrap">
+              <span class="auto-ann-title">自动标注</span>
+              <span class="auto-ann-subtitle">可自由旋转 3D 预览</span>
+            </div>
+            <button id="btnCloseAutoAnnotate" class="modal-close-btn" type="button" aria-label="关闭" title="关闭并恢复原标注">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12"></path>
+              </svg>
+            </button>
+          </div>
+          <div id="autoAnnotateBody" class="auto-ann-body"></div>
+          <div class="auto-ann-foot">
+            <button id="btnCancelAutoAnnotate" class="btn" type="button">取消</button>
+            <button id="btnApplyAutoAnnotate" class="btn btn-primary" type="button">确认应用</button>
+          </div>
+        </aside>
         <canvas id="assemblyLabelCanvas" class="assembly-label-canvas hidden"></canvas>
         <div id="assemblyBar" class="assembly-bar hidden">
           <span class="assembly-title">尺寸标识图</span>
