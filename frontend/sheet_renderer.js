@@ -761,11 +761,10 @@ export function buildSheetSvgPages(compiled, boundsMm, unit = 'cm', frameImageDa
   } else {
     svg += `<text x="34" y="52" dominant-baseline="central" font-size="24" font-weight="700" fill="#94a3b8">未填客户</text>`;
   }
-  if (dateStr) {
-    svg += `<text x="594" y="52" text-anchor="end" dominant-baseline="central" font-size="${dateStr.length > 6 ? 21 : 25}" font-weight="700" fill="#0f172a">${esc(dateStr)}</text>`;
-  }
-  svg += `<rect x="618" y="30" width="142" height="44" rx="6" fill="#eff6ff" stroke="#2563eb" stroke-width="1.6"/>`;
-  svg += `<text x="689" y="52" text-anchor="middle" dominant-baseline="central" font-size="23" font-weight="800" fill="#1d4ed8">${sets} 套</text>`;
+  const trimmedDate = String(dateStr || '').trim();
+  const headerMeta = trimmedDate ? `${trimmedDate}  ·  ${sets} 套` : `${sets} 套`;
+  const headerMetaSize = trimmedDate.length > 6 ? 21 : 23;
+  svg += `<text x="${PAGE_W - 34}" y="52" text-anchor="end" dominant-baseline="central" font-size="${headerMetaSize}" font-weight="700" fill="#0f172a">${esc(headerMeta)}</text>`;
   svg += `<line x1="32" y1="88" x2="${PAGE_W - 32}" y2="88" stroke="#1e293b" stroke-width="1.8"/>`;
   svg += `<line x1="${splitX}" y1="88" x2="${splitX}" y2="${PAGE_H - 52}" stroke="#cbd5e1" stroke-width="1.2"/>`;
 

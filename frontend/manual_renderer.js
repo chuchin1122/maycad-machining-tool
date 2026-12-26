@@ -126,6 +126,52 @@ function getSanitizedStepNotes(step, partIndex = null) {
   return out;
 }
 
+function measureTextUnits(text) {
+  let units = 0;
+  for (const ch of String(text ?? '')) {
+    units += ch.charCodeAt(0) > 127 ? 1.0 : 0.56;
+  }
+  return units;
+}
+
+function truncateTextByUnits(text, maxUnits) {
+  const s = String(text ?? '');
+  if (measureTextUnits(s) <= maxUnits) return s;
+  let cur = '';
+  let units = 0;
+  const limit = Math.max(2, maxUnits - 1.0);
+  for (const ch of s) {
+    const u = ch.charCodeAt(0) > 127 ? 1.0 : 0.56;
+    if (units + u > limit) break;
+    cur += ch;
+    units += u;
+  }
+  return cur + '…';
+}
+
+function formatAssembliesSummaryLine(assemblies, maxUnits = 56) {
+  if (!Array.isArray(assemblies) || assemblies.length <= 1) return '';
+  const prefix = `本工程含 ${assemblies.length} 个独立成品：`;
+  let cur = prefix;
+  let curUnits = measureTextUnits(prefix);
+  const sep = '、';
+  const sepUnits = measureTextUnits(sep);
+  for (let i = 0; i < assemblies.length; i++) {
+    const name = String(assemblies[i]?.assembly_name || assemblies[i]?.assembly_id || `成品 ${i + 1}`).trim();
+    const needSep = i > 0 ? sepUnits : 0;
+    const u = needSep + measureTextUnits(name);
+    const hasMore = i < assemblies.length - 1;
+    const reserve = hasMore ? 1.2 : 0;
+    if (i > 0 && curUnits + u + reserve > maxUnits) {
+      cur += '…';
+      break;
+    }
+    cur += (i > 0 ? sep : '') + name;
+    curUnits += u;
+  }
+  return cur;
+}
+
 function wrapTextByWidth(text, maxUnits = 15.5) {
   const noLineStart = /^[，。；：、）】》),.;:!?！？]/;
   const lines = [];
@@ -310,9 +356,10 @@ function renderGuideQrSectionSvg(usedCodes, guideBaseUrl, topY) {
   return s;
 }
 
-function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBaseUrl, totalSteps) {
+function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBaseUrl, totalSteps, assemblies = []) {
   const parts = partIndex?.parts || [];
   const hasQr = usedCodes.length > 0;
+  const isMultiAsm = Array.isArray(assemblies) && assemblies.length > 1;
   const colX = {
     no: 68,
     spec: 120,
@@ -323,8 +370,8 @@ function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBa
 
   // Reserve room at bottom of Page 1 for QR guide zone if any annotated joints exist
   const qrTopY = PAGE_H - 36 - 134; // 953
-  const imgH = hasQr ? 360 : 418;
-  const tblTop = 86 + imgH + 26;
+  const imgH = (hasQr ? 360 : 418) - (isMultiAsm ? 16 : 0);
+  const tblTop = 86 + imgH + (isMultiAsm ? 42 : 26);
   const headY = tblTop + 14;
   const rowsStartY = headY + 28;
   const tableBottomLimit = hasQr ? qrTopY - 18 : PAGE_H - 52;
@@ -362,6 +409,12 @@ function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBa
     p1 += `<text x="${imgX + imgW / 2}" y="${imgY + imgH / 2}" text-anchor="middle" font-size="14" fill="#94a3b8">整机完成态 3D 视图</text>`;
   }
 
+  if (isMultiAsm) {
+    const asmLine = formatAssembliesSummaryLine(assemblies, 56);
+    const asmLineY = imgY + imgH + 17;
+    p1 += `<text x="36" y="${asmLineY}" font-size="10.8" font-weight="600" fill="#1e3a8a">${esc(asmLine)}</text>`;
+  }
+
   p1 += `<text x="36" y="${tblTop}" font-size="15" font-weight="700" fill="#0f172a">铝型材件号总表</text>`;
   const tableHint = overflowParts.length > 0
     ? `件号与《开料加工单》保持一致（下页续）`
@@ -392,15 +445,99 @@ function buildCoverPages(boundsMm, partIndex, overviewImgUrl, usedCodes, guideBa
   return coverPages;
 }
 
-function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, cardW, cardH) {
+function buildOverviewCardSvg(step, assemblies, partIndex, snapshot, cardX, cardY, cardW, cardH) {
+  let s = `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>`;
+  const headerH = 44;
+  const titleY = cardY + 22;
+
+  const asmList = Array.isArray(assemblies) ? assemblies : [];
+  const totalProfiles = Array.isArray(step.visible_profile_ids) && step.visible_profile_ids.length
+    ? step.visible_profile_ids.length
+    : asmList.reduce((acc, a) => acc + (Number(a.profile_count) || (a.profile_ids || []).length), 0);
+
+  s += `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${headerH}" rx="10" fill="#eef2f6"/>`;
+  s += `<rect x="${cardX}" y="${cardY + headerH - 14}" width="${cardW}" height="14" fill="#eef2f6"/>`;
+  s += `<line x1="${cardX}" y1="${cardY + headerH}" x2="${cardX + cardW}" y2="${cardY + headerH}" stroke="#94a3b8" stroke-width="1"/>`;
+  s += `<circle cx="${cardX + 26}" cy="${titleY}" r="12" fill="#1e3a8a"/>`;
+  s += `<text x="${cardX + 26}" y="${titleY}" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="800" fill="#ffffff">${esc(step.step_index)}</text>`;
+
+  const pillX = cardX + 46;
+  const pillW = 56;
+  s += `<rect x="${pillX}" y="${titleY - 9.5}" width="${pillW}" height="19" rx="5" fill="#ffffff" stroke="#1e3a8a" stroke-width="1.1"/>`;
+  s += `<text x="${pillX + pillW / 2}" y="${titleY}" text-anchor="middle" dominant-baseline="central" font-size="10.5" font-weight="700" fill="#1e3a8a">全景总览</text>`;
+  s += `<text x="${pillX + pillW + 8}" y="${titleY}" dominant-baseline="central" font-size="14.5" font-weight="800" fill="#0f172a">全部成品 · 全景总览</text>`;
+  s += `<text x="${cardX + cardW - 16}" y="${titleY}" text-anchor="end" dominant-baseline="central" font-size="11" font-weight="600" fill="#475569">共 ${esc(asmList.length)} 个独立成品 · ${esc(totalProfiles)} 根型材</text>`;
+
+  // Left: finished-state full panorama 3D image (no callout clutter)
+  const imgX = cardX + 14;
+  const imgY = cardY + headerH + 10;
+  const imgW = 472;
+  const imgH = cardH - headerH - 24;
+  s += `<rect x="${imgX}" y="${imgY}" width="${imgW}" height="${imgH}" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>`;
+  if (snapshot?.dataUrl) {
+    s += `<image href="${esc(snapshot.dataUrl)}" x="${imgX + 4}" y="${imgY + 4}" width="${imgW - 8}" height="${imgH - 8}" preserveAspectRatio="xMidYMid meet"/>`;
+  } else {
+    s += `<text x="${imgX + imgW / 2}" y="${imgY + imgH / 2}" text-anchor="middle" font-size="13" fill="#94a3b8">全部成品完工全景图</text>`;
+  }
+
+  // Right: clean assembly summary list
+  const sideX = imgX + imgW + 14;
+  const sideY = imgY;
+  const sideW = cardW - 14 - imgW - 14 - 14;
+  s += `<rect x="${sideX}" y="${sideY}" width="${sideW}" height="${imgH}" rx="6" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>`;
+
+  let py = sideY + 18;
+  s += `<text x="${sideX + 10}" y="${py}" font-size="12" font-weight="700" fill="#0f172a">成品清单汇总</text>`;
+  py += 10;
+  s += `<line x1="${sideX + 8}" y1="${py}" x2="${sideX + sideW - 8}" y2="${py}" stroke="#cbd5e1" stroke-width="0.9"/>`;
+  py += 10;
+
+  const listBottomLimit = sideY + imgH - 42;
+  const availH = Math.max(40, listBottomLimit - py);
+  const rowH = asmList.length > 0 ? Math.min(30, Math.max(22, Math.floor(availH / asmList.length))) : 26;
+  for (let i = 0; i < asmList.length; i++) {
+    const asm = asmList[i];
+    const hasMoreAfter = i < asmList.length - 1;
+    if (py + rowH > listBottomLimit || (hasMoreAfter && py + rowH + 18 > listBottomLimit)) {
+      const restCount = asmList.length - i;
+      s += `<text x="${sideX + 10}" y="${py + 12}" font-size="9.5" font-weight="600" fill="#64748b">…… 其余 ${esc(restCount)} 项</text>`;
+      break;
+    }
+    const midY = py + rowH * 0.5;
+    const rawName = String(asm?.assembly_name || asm?.assembly_id || `成品 ${i + 1}`).trim();
+    const dispName = truncateTextByUnits(rawName, 11.2);
+    const cnt = Number(asm?.profile_count ?? (asm?.profile_ids || []).length);
+    s += `<circle cx="${sideX + 18}" cy="${midY}" r="8" fill="#eef2f6" stroke="#1e3a8a" stroke-width="1.2"/>`;
+    s += `<text x="${sideX + 18}" y="${midY}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-weight="800" fill="#1e3a8a">${esc(i + 1)}</text>`;
+    s += `<text x="${sideX + 31}" y="${midY}" dominant-baseline="central" font-size="10.2" font-weight="600" fill="#0f172a">${esc(dispName)}</text>`;
+    s += `<text x="${sideX + sideW - 10}" y="${midY}" text-anchor="end" dominant-baseline="central" font-size="10.5" font-weight="800" fill="#1e3a8a">${esc(cnt)} 根</text>`;
+    s += `<line x1="${sideX + 10}" y1="${py + rowH - 1}" x2="${sideX + sideW - 10}" y2="${py + rowH - 1}" stroke="#e2e8f0" stroke-width="0.8"/>`;
+    py += rowH;
+  }
+
+  // Clean bottom note
+  const footLineY = sideY + imgH - 34;
+  s += `<line x1="${sideX + 8}" y1="${footLineY}" x2="${sideX + sideW - 8}" y2="${footLineY}" stroke="#cbd5e1" stroke-width="0.8"/>`;
+  s += `<text x="${sideX + sideW / 2}" y="${footLineY + 13}" text-anchor="middle" dominant-baseline="central" font-size="9.8" font-weight="700" fill="#1e3a8a">完工展示态</text>`;
+  s += `<text x="${sideX + sideW / 2}" y="${footLineY + 25}" text-anchor="middle" dominant-baseline="central" font-size="8.8" fill="#64748b">全工程型材已全部就位</text>`;
+  return s;
+}
+
+function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, cardW, cardH, options = {}) {
+  const isMultiAsm = Boolean(options?.isMultiAsm);
+  if (step?.is_overview) {
+    return buildOverviewCardSvg(step, options?.assemblies || [], partIndex, snapshot, cardX, cardY, cardW, cardH);
+  }
+
   let s = `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>`;
 
   const stepKind = step.step_kind || step.kind || 'subassembly';
   const isMerge = stepKind === 'merge';
   const isStandaloneSub = stepKind === 'subassembly';
   const mergedList = Array.isArray(step.merged_subassemblies) ? step.merged_subassemblies.filter(Boolean) : [];
-  const headerH = isMerge && mergedList.length ? 48 : 40;
-  const titleY = isMerge && mergedList.length ? cardY + 18 : cardY + 20;
+  const showSecondHeaderLine = isMultiAsm || (isMerge && mergedList.length > 0);
+  const headerH = isMultiAsm ? 52 : (showSecondHeaderLine ? 48 : 40);
+  const titleY = isMultiAsm ? cardY + 18.5 : (showSecondHeaderLine ? cardY + 18 : cardY + 20);
 
   // Step title header
   s += `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${headerH}" rx="10" fill="#f8fafc"/>`;
@@ -434,7 +571,24 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     : `本步 ${looseNewIds.length} 根`;
   s += `<text x="${cardX + cardW - 16}" y="${titleY}" text-anchor="end" dominant-baseline="central" font-size="11" font-weight="600" fill="${isMerge ? '#0f766e' : '#2563eb'}">${rightCountLabel}</text>`;
 
-  if (isMerge && mergedList.length) {
+  if (isMultiAsm) {
+    const asmName = String(step.assembly_name || step.assembly_id || '').trim();
+    const asmStepSuffix = step.assembly_step_total ? ` · 第 ${step.assembly_step_index}/${step.assembly_step_total} 步` : '';
+    const asmTagText = `${asmName}${asmStepSuffix}`;
+    const subY = cardY + 41;
+    const maxLineUnits = Math.floor((cardX + cardW - 16 - pillX) / 10.2);
+    if (isMerge && mergedList.length) {
+      const mergePart = `合入：${mergedList.join(' + ')}`;
+      const fullLine = `${asmTagText}  ·  ${mergePart}`;
+      if (measureTextUnits(fullLine) <= maxLineUnits) {
+        s += `<text x="${pillX}" y="${subY}" dominant-baseline="central" font-size="10.2" font-weight="600" fill="#1e3a8a">${esc(asmTagText)}<tspan fill="#475569">  ·  ${esc(mergePart)}</tspan></text>`;
+      } else {
+        s += `<text x="${pillX}" y="${subY}" dominant-baseline="central" font-size="10.2" font-weight="600" fill="#1e3a8a">${esc(truncateTextByUnits(fullLine, maxLineUnits))}</text>`;
+      }
+    } else {
+      s += `<text x="${pillX}" y="${subY}" dominant-baseline="central" font-size="10.2" font-weight="600" fill="#1e3a8a">${esc(truncateTextByUnits(asmTagText, maxLineUnits))}</text>`;
+    }
+  } else if (isMerge && mergedList.length) {
     s += `<text x="${pillX}" y="${cardY + 38}" dominant-baseline="central" font-size="10.5" font-weight="600" fill="#475569">合入：${esc(mergedList.join(' + '))}</text>`;
   }
 
@@ -514,7 +668,8 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
   const stepProcCodes = GUIDE_PROCESS_ORDER.filter((code) =>
     processCallouts.some((pc) => pc.code === code)
   );
-  const procLegendH = stepProcCodes.length > 0 ? 38 : 0;
+  const procRows = Math.ceil(stepProcCodes.length / 2);
+  const procLegendH = procRows > 0 ? 20 + procRows * 20 : 0;
 
   // Customer-facing sanitized amber assembly reminders (internal J_xx_ IDs stripped)
   const sanitizedNotes = getSanitizedStepNotes(step, partIndex);
@@ -523,8 +678,12 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
   const noteBoxH = totalNoteLines > 0 ? 22 + totalNoteLines * 13 + (wrappedNoteItems.length - 1) * 4 + 8 : 0;
   const noteBottomGap = noteBoxH > 0 ? 8 : 0;
 
+  const plTop = sideY + imgH - 36 - procLegendH;
+  const nbY = sideY + imgH - 36 - procLegendH - noteBoxH - (procLegendH > 0 ? 6 : 0);
+  const listBottomLimit = (noteBoxH > 0 ? nbY : (procLegendH > 0 ? plTop : sideY + imgH - 36)) - 6;
+
   py += 12;
-  const maxPy = sideY + imgH - 46 - procLegendH - noteBoxH - noteBottomGap;
+  const maxPy = listBottomLimit;
   if (stepParts.length === 0) {
     s += `<text x="${sideX + sideW / 2}" y="${py + 22}" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">无新增散件</text>`;
     s += `<text x="${sideX + sideW / 2}" y="${py + 39}" text-anchor="middle" font-size="9.5" fill="#64748b">直接使用已装半成品锁紧</text>`;
@@ -533,7 +692,7 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     for (let si = 0; si < stepParts.length; si++) {
       const sp = stepParts[si];
       const hasMoreAfter = si < stepParts.length - 1;
-      if (py + stepRowH > maxPy + 16 || (hasMoreAfter && py + stepRowH + 16 > maxPy + 16)) {
+      if (py + stepRowH > maxPy || (hasMoreAfter && py + stepRowH + 14 > maxPy)) {
         const restCount = stepParts.length - si;
         s += `<text x="${sideX + 10}" y="${py + 10}" font-size="9.5" font-weight="600" fill="#64748b">…… 其余 ${restCount} 项请见封面总表</text>`;
         break;
@@ -550,7 +709,6 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
 
   // Amber assembly reminders box in right-panel blank space
   if (noteBoxH > 0) {
-    const nbY = sideY + imgH - 36 - procLegendH - noteBoxH - (procLegendH > 0 ? 6 : 0);
     s += `<rect x="${sideX + 8}" y="${nbY}" width="${sideW - 16}" height="${noteBoxH}" rx="5" fill="#fffbeb" stroke="#d97706" stroke-width="1"/>`;
     s += `<rect x="${sideX + 8}" y="${nbY}" width="3.5" height="${noteBoxH}" rx="1.5" fill="#d97706"/>`;
     s += `<text x="${sideX + 17}" y="${nbY + 13}" font-size="9.5" font-weight="800" fill="#92400e">装法提醒</text>`;
@@ -565,18 +723,32 @@ function buildStepCardSvg(step, totalSteps, partIndex, snapshot, cardX, cardY, c
     });
   }
 
-  // Optional compact process badge legend (no quantities, clickable to play demo video)
+  // Print-friendly process legend: [code badge] + process short name (interactive in web preview)
   if (stepProcCodes.length > 0) {
-    const plTop = sideY + imgH - 36 - procLegendH;
     s += `<line x1="${sideX + 8}" y1="${plTop}" x2="${sideX + sideW - 8}" y2="${plTop}" stroke="#e2e8f0" stroke-width="0.8"/>`;
-    s += `<text x="${sideX + 10}" y="${plTop + 12}" font-size="9.5" font-weight="700" fill="#475569">涉及工艺（点击看演示）</text>`;
-    let bx = sideX + 10;
-    const by = plTop + 26;
-    for (const code of stepProcCodes) {
-      const bw = code.length >= 2 ? 26 : 20;
-      s += renderProcessBadgeSvg(bx + bw / 2, by, code, { width: bw, height: 17, fontSize: 9.5 });
-      bx += bw + 6;
-    }
+    s += `<text x="${sideX + 10}" y="${plTop + 12}" font-size="9.3" font-weight="700" fill="#475569">涉及工艺（首页扫码看演示）</text>`;
+    const cols = stepProcCodes.length <= 1 ? 1 : 2;
+    const innerW = sideW - 20;
+    const colGap = 6;
+    const colW = cols === 1 ? innerW : (innerW - colGap) / 2;
+    stepProcCodes.forEach((code, idx) => {
+      const meta = GUIDE_PROCESS_META[code] || GUIDE_PROCESS_META.A;
+      const col = cols === 1 ? 0 : idx % 2;
+      const row = cols === 1 ? 0 : Math.floor(idx / 2);
+      const cellX = sideX + 10 + col * (colW + colGap);
+      const cy = plTop + 26.5 + row * 20;
+      const bw = code.length >= 2 ? 24 : 20;
+      s += `<g class="manual-guide-trigger" data-guide-code="${esc(meta.code)}" style="cursor:pointer">`;
+      s += renderProcessBadgeSvg(cellX + bw / 2, cy, code, {
+        width: bw,
+        height: 16,
+        rx: 4,
+        fontSize: code.length >= 2 ? 9 : 9.5,
+        interactive: false,
+      });
+      s += `<text x="${cellX + bw + 4}" y="${cy}" dominant-baseline="central" font-size="9.2" font-weight="600" fill="#1e293b">${esc(meta.shortName)}</text>`;
+      s += `</g>`;
+    });
   }
 
   // High-contrast B&W print-friendly color legend synced 1:1 with captureManualStepSnapshot
@@ -616,6 +788,8 @@ export function buildManualSvgPages({
   guideBaseUrl = null,
 }) {
   const steps = assemblyPlan?.steps || [];
+  const assemblies = assemblyPlan?.assemblies || [];
+  const isMultiAsm = Array.isArray(assemblies) && assemblies.length > 1;
   const orderedUsedCodes = GUIDE_PROCESS_ORDER.filter((c) => (usedProcessCodes || []).includes(c));
   const coverPageDefs = buildCoverPages(
     boundsMm,
@@ -623,7 +797,8 @@ export function buildManualSvgPages({
     overviewImgUrl,
     orderedUsedCodes,
     guideBaseUrl,
-    steps.length
+    steps.length,
+    assemblies
   );
   const stepPageCount = Math.ceil(steps.length / 2);
   const totalPages = coverPageDefs.length + stepPageCount;
@@ -645,11 +820,12 @@ export function buildManualSvgPages({
 
     const cardW = PAGE_W - 72;
     const cardH = 492;
+    const cardOpts = { isMultiAsm, assemblies };
     if (s1) {
-      body += buildStepCardSvg(s1, steps.length, partIndex, stepSnapshots[s1.id], 36, 66, cardW, cardH);
+      body += buildStepCardSvg(s1, steps.length, partIndex, stepSnapshots[s1.id], 36, 66, cardW, cardH, cardOpts);
     }
     if (s2) {
-      body += buildStepCardSvg(s2, steps.length, partIndex, stepSnapshots[s2.id], 36, 578, cardW, cardH);
+      body += buildStepCardSvg(s2, steps.length, partIndex, stepSnapshots[s2.id], 36, 578, cardW, cardH, cardOpts);
     }
 
     pages.push(wrapPageSvg(body, '铝型材框架组装说明书', pageNum, totalPages));

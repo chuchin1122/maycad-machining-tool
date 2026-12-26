@@ -284,7 +284,7 @@ let lastManualPages = [];
 let assemblyPlan = null;
 let previewMode = false;
 let previewStepIdx = 0;
-let previewShowUpcomingWireframe = false;
+let previewShowUpcomingWireframe = true;
 let previewAnimSpeed = 1; // 0.5 | 1 | 2
 let previewCameraMode = 'auto'; // 'auto' | 'fixed'
 let previewAnimMode = 'idle'; // 'idle' | 'single' | 'playing' | 'recording'
@@ -315,13 +315,90 @@ let sheetUnit = 'cm';
 let lastSheetPages = [];
 let lastFrameSnapshotUrl = '';
 
+/**
+ * Exact 8-corner perspective framing fit so the entire Box3 stays inside the viewport
+ * with margin for 2D callout badges, never clipping near corners or wide aspect frames.
+ */
+function fitCameraToBox3(cam, box, viewDir, fillRatio = 0.76) {
+  if (!cam || !box || box.isEmpty()) return null;
+  const target = box.getCenter(new THREE.Vector3());
+  const dir = viewDir.clone().normalize();
+  if (dir.lengthSq() < 1e-8) dir.set(0.85, 0.56, 1.12).normalize();
+
+  const worldUp = Math.abs(dir.y) > 0.99 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+  const right = new THREE.Vector3().crossVectors(worldUp, dir).normalize();
+  const camUp = new THREE.Vector3().crossVectors(dir, right).normalize();
+
+  const tanV = Math.tan(THREE.MathUtils.degToRad(cam.fov * 0.5));
+  const tanH = tanV * cam.aspect;
+  const safeFill = Math.max(0.1, Math.min(0.95, fillRatio));
+
+  const min = box.min;
+  const max = box.max;
+  const corners = [
+    new THREE.Vector3(min.x, min.y, min.z),
+    new THREE.Vector3(min.x, min.y, max.z),
+    new THREE.Vector3(min.x, max.y, min.z),
+    new THREE.Vector3(min.x, max.y, max.z),
+    new THREE.Vector3(max.x, min.y, min.z),
+    new THREE.Vector3(max.x, min.y, max.z),
+    new THREE.Vector3(max.x, max.y, min.z),
+    new THREE.Vector3(max.x, max.y, max.z),
+  ];
+
+  let fitDist = 0.1;
+  let maxZ = -Infinity;
+  let minZ = Infinity;
+  for (const c of corners) {
+    const v = c.clone().sub(target);
+    const x = v.dot(right);
+    const y = v.dot(camUp);
+    const z = v.dot(dir);
+    if (z > maxZ) maxZ = z;
+    if (z < minZ) minZ = z;
+    const dY = z + Math.abs(y) / (tanV * safeFill);
+    const dX = z + Math.abs(x) / (tanH * safeFill);
+    fitDist = Math.max(fitDist, dX, dY);
+  }
+
+  const baseNear = Math.max(1, cam.near || 10);
+  fitDist = Math.max(fitDist, maxZ + baseNear * 2);
+  const minCamZ = Math.max(1, fitDist - maxZ);
+  const maxCamZ = Math.max(minCamZ + 100, fitDist - minZ);
+  cam.near = Math.max(1, Math.min(baseNear, minCamZ * 0.25));
+  cam.far = Math.max(cam.far || 50000, maxCamZ * 2.5);
+  cam.updateProjectionMatrix();
+
+  cam.position.copy(target).addScaledVector(dir, fitDist);
+  cam.lookAt(target);
+  cam.updateMatrixWorld(true);
+
+  const ndcLimit = 0.84;
+  let maxNdc = 0;
+  for (const c of corners) {
+    const p = c.clone().project(cam);
+    maxNdc = Math.max(maxNdc, Math.abs(p.x), Math.abs(p.y));
+  }
+  if (maxNdc > ndcLimit) {
+    const scale = maxNdc / ndcLimit;
+    fitDist = Math.max(fitDist * scale, maxZ + (fitDist - maxZ) * scale, maxZ + cam.near * 2);
+    const newMaxCamZ = Math.max(fitDist - minZ, 100);
+    cam.far = Math.max(cam.far, newMaxCamZ * 2.5);
+    cam.updateProjectionMatrix();
+    cam.position.copy(target).addScaledVector(dir, fitDist);
+    cam.lookAt(target);
+    cam.updateMatrixWorld(true);
+  }
+
+  return { target, distance: fitDist, position: cam.position.clone() };
+}
+
 function captureCleanFrameSnapshot() {
   if (!currentPayload?.summary?.bounds_mm) return '';
   const bounds = currentPayload.summary.bounds_mm;
   const minV = new THREE.Vector3(...bounds.min);
   const maxV = new THREE.Vector3(...bounds.max);
-  const center = minV.clone().add(maxV).multiplyScalar(0.5);
-  const size = maxV.clone().sub(minV);
+  const coverBox = new THREE.Box3(minV, maxV);
 
   // Save state
   const prevBg = scene.background;
@@ -356,11 +433,7 @@ function captureCleanFrameSnapshot() {
 
     const snapCam = new THREE.PerspectiveCamera(40, snapW / snapH, 10, 50000);
     const dir = new THREE.Vector3(0.9, 0.58, 1.15).normalize();
-    const maxDim = Math.max(size.x, size.y, size.z, 200);
-    const dist = (maxDim / (2 * Math.tan(THREE.MathUtils.degToRad(snapCam.fov) / 2))) * 1.28;
-    snapCam.position.copy(center).addScaledVector(dir, dist);
-    snapCam.lookAt(center);
-    snapCam.updateProjectionMatrix();
+    fitCameraToBox3(snapCam, coverBox, dir, 0.80);
 
     renderer.render(scene, snapCam);
     return renderer.domElement.toDataURL('image/png');
@@ -778,7 +851,7 @@ function buildSeriesDefaultExtras(series = '40', surface = '银白') {
     { id: `bracket_screw_${s}`, name: '角码配丝', spec: bolt, unit: '颗', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
     { id: `bracket_nut_${s}`, name: '角码配母', spec: `${s}系列 ${bolt}`, unit: '颗', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
     { id: `end_cap_${s}`, name: `${s}顶盖/堵头`, spec: `${s}×${s}`, unit: '个', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
-    { id: `leveling_foot_${s}`, name: `${s}脚杯/脚垫`, spec: `${bolt}/${s}`, unit: '个', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
+    { id: `leveling_foot_${s}`, name: `${s}脚套`, spec: `${s}×${s}`, unit: '个', per_set_qty: 0, multiply_by_sets: true, spare_qty: 0 },
     { id: 'tool_hex', name: '随货工具', spec: '内六角扳手', unit: '把', per_set_qty: 0, multiply_by_sets: false, spare_qty: 0 },
   ];
 }
@@ -1433,12 +1506,50 @@ function updateProfileMaterials() {
   if (previewMode && assemblyPlan?.steps?.length) {
     const steps = assemblyPlan.steps;
     const curStep = steps[Math.min(previewStepIdx, steps.length - 1)];
+    if (curStep.is_overview) {
+      for (const m of profileMeshes) {
+        m.visible = true;
+        m.material.visible = true;
+        m.material.color.setHex(COLORS.profileDefault);
+        m.material.transparent = false;
+        m.material.opacity = 1.0;
+        m.material.depthWrite = true;
+        m.material.needsUpdate = true;
+        m.children.forEach((child) => {
+          if (child.userData?.isSlotStrips) {
+            child.visible = true;
+            child.children.forEach((strip) => {
+              if (strip.material) {
+                strip.material.transparent = true;
+                strip.material.opacity = 0.85;
+                strip.material.depthWrite = true;
+              }
+            });
+          } else if (child.material) {
+            child.visible = true;
+            child.material.color.setHex(COLORS.edgeDefault);
+            child.material.transparent = false;
+            child.material.opacity = 0.95;
+          }
+        });
+      }
+      updateStartMarker();
+      return;
+    }
     const curSet = new Set(curStep.highlight_profile_ids || curStep.new_profile_ids || curStep.profile_ids || []);
     const doneSet = new Set(curStep.existing_profile_ids || []);
     const visSet = new Set(curStep.visible_profile_ids || [...doneSet, ...curSet]);
+    const isMultiAsm = (assemblyPlan.assemblies?.length || 0) > 1;
+    const curAsmSet = isMultiAsm && Array.isArray(curStep.assembly_profile_ids) && curStep.assembly_profile_ids.length
+      ? new Set(curStep.assembly_profile_ids.map(String))
+      : null;
 
     for (const m of profileMeshes) {
-      const pid = m.userData.id;
+      const pid = String(m.userData.id);
+      if (curAsmSet && !curAsmSet.has(pid)) {
+        m.visible = false;
+        continue;
+      }
       const isCur = curSet.has(pid);
       const isDone = !isCur && doneSet.has(pid);
       const isVis = visSet.has(pid);
@@ -2156,8 +2267,42 @@ function normalizeExtraToCustom(list) {
   });
 }
 
+function formatLocalDateYMD(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + (Number(offsetDays) || 0));
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}/${m}/${day}`;
+}
+
+function normalizeDateToISO(str) {
+  const m = String(str || '').trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (!m) return '';
+  const y = m[1];
+  const mo = m[2].padStart(2, '0');
+  const da = m[3].padStart(2, '0');
+  const moNum = Number(mo), daNum = Number(da);
+  if (moNum < 1 || moNum > 12 || daNum < 1 || daNum > 31) return '';
+  return `${y}-${mo}-${da}`;
+}
+
 function renderBomModal() {
   const sets = Math.max(1, parseInt(orderMeta.sets, 10) || 1);
+  const todayStr = formatLocalDateYMD(0);
+  const tomorrowStr = formatLocalDateYMD(1);
+  if (orderMeta.order_date === undefined || orderMeta.order_date === null || String(orderMeta.order_date).trim() === '') {
+    orderMeta.order_date = todayStr;
+    if (compileResult?.order_meta) compileResult.order_meta.order_date = todayStr;
+  }
+  const curDate = String(orderMeta.order_date).trim();
+  const dateChipsHtml = [
+    { offset: 0, label: '今天', val: todayStr },
+    { offset: 1, label: '明天', val: tomorrowStr },
+  ]
+    .map((d) => `<button type="button" class="finish-chip${curDate === d.val ? ' active' : ''}" data-date-offset="${d.offset}">${d.label}</button>`)
+    .join('');
+
   const curFinish = String(orderMeta.profile_finish || '').trim();
   const finishPresets = ['银白', '氧化黑'];
   const finishChipsHtml = finishPresets
@@ -2217,7 +2362,7 @@ function renderBomModal() {
       const isActive = perSet > 0 || spare > 0;
       const total = perSet * (it.multiply_by_sets ? sets : 1) + spare;
       const unitStr = it.unit || '个';
-      const summaryStr = isActive ? `= ${total} ${unitStr}` : '-';
+      const summaryStr = isActive ? `= ${total} ${unitStr}` : '未计入';
       return `<tr class="${isActive ? 'bom-row-active' : 'bom-row-dim'}">
         <td class="bom-cell-name"><span class="bom-mobile-lbl">名称</span><input type="text" value="${escHtml(it.name)}" data-ci-idx="${idx}" data-ci-field="name" placeholder="配件名称" /></td>
         <td class="bom-cell-spec"><span class="bom-mobile-lbl">规格</span><input type="text" value="${escHtml(it.spec || '')}" data-ci-idx="${idx}" data-ci-field="spec" placeholder="规格" /></td>
@@ -2237,7 +2382,21 @@ function renderBomModal() {
       <div class="bom-section-title"><span>订单抬头信息</span></div>
       <div class="bom-order-grid">
         <label>客户名<input id="omCustomer" type="text" value="${escHtml(orderMeta.customer_name || '')}" placeholder="如：阙先生" /></label>
-        <label>日期<input id="omDate" type="text" value="${escHtml(orderMeta.order_date || '')}" placeholder="如：2026/12/24" /></label>
+        <label>日期
+          <div class="bom-date-wrap">
+            <input id="omDate" type="text" value="${escHtml(curDate)}" placeholder="${escHtml(todayStr)}" />
+            <button id="btnOmDatePicker" type="button" class="bom-date-btn" aria-label="打开日历选择日期" title="选择日期">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                <line x1="16" y1="2" x2="16" y2="6"></line>
+                <line x1="8" y1="2" x2="8" y2="6"></line>
+                <line x1="3" y1="10" x2="21" y2="10"></line>
+              </svg>
+            </button>
+            <input id="omDatePicker" type="date" class="bom-date-native" tabindex="-1" aria-hidden="true" value="${escHtml(normalizeDateToISO(curDate))}" />
+          </div>
+          <div class="finish-chips">${dateChipsHtml}</div>
+        </label>
         <label>型材颜色 / 表面
           <input id="omFinish" type="text" value="${escHtml(orderMeta.profile_finish || '')}" placeholder="银白" />
           <div class="finish-chips">${finishChipsHtml}</div>
@@ -2257,7 +2416,10 @@ function renderBomModal() {
 
     <div class="bom-section-card">
       <div class="bom-section-title">
-        <span>自定义配件表（当前匹配 ${curSeries} 系列）</span>
+        <div class="bom-section-title-group">
+          <span>自定义配件表（当前匹配 ${escHtml(curSeries)} 系列）</span>
+          <span class="bom-section-sub">填数量后自动计入加工单</span>
+        </div>
         <div class="bom-section-actions">
           <button id="btnResetSeriesExtras" type="button" class="btn" style="padding:3px 9px;font-size:11px">按当前型材重置默认</button>
           <button id="btnAddCustomItem" type="button" class="btn btn-primary" style="padding:3px 9px;font-size:11px">+ 新增配件</button>
@@ -2281,6 +2443,43 @@ function renderBomModal() {
   bindOm('omDate', 'order_date');
   bindOm('omFinish', 'profile_finish');
   bindOm('omSets', 'sets', true);
+
+  const omDateEl = document.getElementById('omDate');
+  const omDatePickerEl = document.getElementById('omDatePicker');
+  const btnOmDatePickerEl = document.getElementById('btnOmDatePicker');
+  if (btnOmDatePickerEl && omDatePickerEl) {
+    btnOmDatePickerEl.addEventListener('click', (e) => {
+      e.preventDefault();
+      const iso = normalizeDateToISO(omDateEl?.value || orderMeta.order_date);
+      if (iso) omDatePickerEl.value = iso;
+      if (typeof omDatePickerEl.showPicker === 'function') {
+        try {
+          omDatePickerEl.showPicker();
+          return;
+        } catch (_) {}
+      }
+      omDatePickerEl.focus();
+      omDatePickerEl.click();
+    });
+  }
+  if (omDatePickerEl) {
+    omDatePickerEl.addEventListener('change', () => {
+      const iso = String(omDatePickerEl.value || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+      pushHistory();
+      orderMeta.order_date = iso.replace(/-/g, '/');
+      refreshCompiled();
+    });
+  }
+
+  bomModalBodyEl.querySelectorAll('[data-date-offset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const offset = parseInt(btn.dataset.dateOffset, 10) || 0;
+      pushHistory();
+      orderMeta.order_date = formatLocalDateYMD(offset);
+      refreshCompiled();
+    });
+  });
 
   bomModalBodyEl.querySelectorAll('[data-finish-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2314,10 +2513,33 @@ function renderBomModal() {
   });
 
   bomModalBodyEl.querySelectorAll('[data-ci-idx]').forEach((inp) => {
+    const idx = parseInt(inp.dataset.ciIdx, 10);
+    const f = inp.dataset.ciField;
+    if (f === 'per_set_qty' || f === 'spare_qty') {
+      inp.addEventListener('input', () => {
+        const it = customItems[idx];
+        const tr = inp.closest('tr');
+        if (!it || !tr) return;
+        const perSet = f === 'per_set_qty'
+          ? Math.max(0, parseInt(inp.value, 10) || 0)
+          : Number(it.per_set_qty || 0);
+        const spare = f === 'spare_qty'
+          ? Math.max(0, parseInt(inp.value, 10) || 0)
+          : Number(it.spare_qty || 0);
+        const active = perSet > 0 || spare > 0;
+        const curSets = Math.max(1, parseInt(orderMeta.sets, 10) || 1);
+        const total = perSet * (it.multiply_by_sets ? curSets : 1) + spare;
+        const unitStr = it.unit || '个';
+        tr.classList.toggle('bom-row-active', active);
+        tr.classList.toggle('bom-row-dim', !active);
+        const totalCell = tr.querySelector('.bom-col-total');
+        if (totalCell) {
+          totalCell.innerHTML = `<span class="bom-mobile-lbl">汇总</span>${escHtml(active ? `= ${total} ${unitStr}` : '未计入')}`;
+        }
+      });
+    }
     inp.addEventListener('change', () => {
       pushHistory();
-      const idx = parseInt(inp.dataset.ciIdx, 10);
-      const f = inp.dataset.ciField;
       if (f === 'multiply_by_sets') customItems[idx][f] = inp.checked;
       else if (f === 'per_set_qty' || f === 'spare_qty') customItems[idx][f] = Math.max(0, parseInt(inp.value, 10) || 0);
       else customItems[idx][f] = inp.value.trim();
@@ -4615,11 +4837,22 @@ function computeStepTargetCamera(step) {
       target: new THREE.Vector3(locked.target[0], locked.target[1], locked.target[2]),
     };
   }
-  const visIds = new Set((step.visible_profile_ids || step.new_profile_ids || step.profile_ids || []).map(String));
+  const stepVisIds = new Set((step.visible_profile_ids || step.new_profile_ids || step.profile_ids || []).map(String));
+  const isMultiAsm = (assemblyPlan?.assemblies?.length || 0) > 1;
+  const asmIds = isMultiAsm && Array.isArray(step.assembly_profile_ids) && step.assembly_profile_ids.length
+    ? new Set(step.assembly_profile_ids.map(String))
+    : null;
+  // In multi-assembly models, focus tightly on current step's visible profiles within its own assembly
+  const visIds = asmIds
+    ? new Set([...stepVisIds].filter((id) => asmIds.has(id)))
+    : stepVisIds;
+  const targetIds = step.is_overview
+    ? new Set(profileMeshes.map((m) => String(m.userData.id)))
+    : (visIds.size > 0 ? visIds : (asmIds || stepVisIds));
   const box = new THREE.Box3();
   let count = 0;
   for (const m of profileMeshes) {
-    if (!visIds.has(String(m.userData.id))) continue;
+    if (!targetIds.has(String(m.userData.id))) continue;
     const p = m.userData.data;
     if (!p) continue;
     const base = m.userData.basePos || new THREE.Vector3(
@@ -4720,12 +4953,14 @@ function enterStepForAnim(stepIdx, nowMs, { instantCamera = false } = {}) {
   if (!step) return;
   previewStepIdx = stepIdx;
   previewAnimStepIdx = stepIdx;
-  previewAnimStepOffsets = computeStepFlyInOffsets(step, currentPayload.model, {
-    subassemblies: assemblyPlan.subassemblies,
-    allSteps: assemblyPlan.steps,
-    joints: currentPayload.joints || [],
-    annotations,
-  });
+  previewAnimStepOffsets = step.is_overview
+    ? new Map()
+    : computeStepFlyInOffsets(step, currentPayload.model, {
+        subassemblies: assemblyPlan.subassemblies,
+        allSteps: assemblyPlan.steps,
+        joints: currentPayload.joints || [],
+        annotations,
+      });
   resetAllProfileTransforms();
   syncPreviewBar();
   updateProfileMaterials();
@@ -5931,9 +6166,16 @@ function syncPreviewBar() {
     previewStepSliderEl.value = String(previewStepIdx);
   }
   if (previewStepLabelEl) {
-    previewStepLabelEl.textContent = step
-      ? `第 ${previewStepIdx + 1}/${total} 步 · ${step.title}`
-      : '无步骤';
+    if (!step) {
+      previewStepLabelEl.textContent = '无步骤';
+    } else if (step.is_overview) {
+      previewStepLabelEl.textContent = '全部成品 · 全景总览';
+    } else if ((assemblyPlan.assemblies?.length || 0) > 1 && step.assembly_name) {
+      const shortAsm = step.assembly_name.replace(/（.*）/, '');
+      previewStepLabelEl.textContent = `${shortAsm} · 第 ${step.assembly_step_index}/${step.assembly_step_total} 步 · ${step.title}`;
+    } else {
+      previewStepLabelEl.textContent = `第 ${previewStepIdx + 1}/${total} 步 · ${step.title}`;
+    }
   }
   if (btnStepPrev) btnStepPrev.disabled = previewStepIdx <= 0;
   if (btnStepNext) btnStepNext.disabled = previewStepIdx >= total - 1;
@@ -5990,6 +6232,7 @@ function enterPreviewMode() {
   syncPreviewBar();
   syncPreviewSubModeUi();
   syncExplodeControlsUi();
+  if (chkUpcomingWireframeEl) chkUpcomingWireframeEl.checked = previewShowUpcomingWireframe;
   if (previewBarEl) previewBarEl.classList.remove('hidden');
   if (btnPreviewMode) btnPreviewMode.classList.add('active');
   if (btnMobileBrushFab) btnMobileBrushFab.classList.add('hidden');
@@ -6037,27 +6280,140 @@ function togglePreviewMode() {
   else enterPreviewMode();
 }
 
+function sanitizePreviewWarningText(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  // Preserve step order suffix if present (e.g. （当前第 3 步晚于第 5 步）)
+  let stepSuffix = '';
+  const stepMatch = s.match(/（当前第\s*\d+\s*步晚于第\s*\d+\s*步）/);
+  if (stepMatch) {
+    stepSuffix = stepMatch[0];
+    s = s.replace(stepMatch[0], '');
+  }
+  const asmPrefixMatch = s.match(/^\[([^\]]+)\]\s*/);
+  const asmPrefix = asmPrefixMatch ? `${asmPrefixMatch[1].replace(/（.*）/, '')} · ` : '';
+  if (asmPrefixMatch) s = s.slice(asmPrefixMatch[0].length);
+
+  let core = s;
+  if (s.includes('同腔体正交穿插')) {
+    core = '需先装短螺丝(B)，再装长螺丝(A)';
+  } else if (s.includes('预埋螺母槽口封死')) {
+    const sys = s.match(/（(\d+系[^）]*)）/);
+    core = `封端前需先装入预埋螺母(C)${sys ? `（${sys[1]}）` : ''}`;
+  } else if (s.includes('口哨顶丝扳手通道遮挡')) {
+    core = '需先锁紧口哨顶丝(C)，再装后续遮挡件';
+  } else if (s.includes('扳手通道遮挡')) {
+    core = '需先锁紧本步螺丝，再装后续遮挡件';
+  } else if (s.includes('挡住口哨连接件')) {
+    core = '相邻型材会挡住口哨连接件(C)沿槽滑入';
+  } else {
+    core = s
+      .replace(/[（(]\s*J_\d+_[A-Za-z0-9_]+\s*[)）]/g, '')
+      .replace(/\bJ_\d+_[A-Za-z0-9_]+\b/g, '本处')
+      .replace(/型材\s*#\d+/g, '相邻型材')
+      .replace(/#\d+/g, '')
+      .replace(/[（(]\s*[)）]/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
+  return `${asmPrefix}${core}${stepSuffix}`;
+}
+
+function classifyWarningRule(sw) {
+  if (sw && sw.rule) return { rule: sw.rule, label: sw.label || '物理约束' };
+  const t = String(sw || '');
+  if (t.includes('同腔体正交穿插')) return { rule: 'short_before_long', label: '同腔体正交穿插' };
+  if (t.includes('口哨顶丝扳手通道遮挡') || t.includes('扳手通道遮挡')) return { rule: 'tool_clearance', label: '扳手通道遮挡' };
+  if (t.includes('预埋螺母槽口封死')) return { rule: 'whistle_slot_entry', label: '预埋螺母槽口封死' };
+  if (t.includes('挡住口哨连接件')) return { rule: 'whistle_slide_clearance', label: '口哨滑入通道遮挡' };
+  if (t.includes('死锁环路')) return { rule: 'cycle', label: '装配死锁环路' };
+  return { rule: 'axis_info', label: '拆解方向提示' };
+}
+
 function renderPreviewInspector() {
   if (!assemblyPlan) return;
-  inspectorTitleEl.textContent = `组装预演 (${assemblyPlan.steps.length} 步)`;
+  const isMultiAsm = (assemblyPlan.assemblies?.length || 0) > 1;
+  inspectorTitleEl.textContent = isMultiAsm
+    ? `组装预演 (${assemblyPlan.assemblies.length} 成品 · ${assemblyPlan.steps.length} 步)`
+    : `组装预演 (${assemblyPlan.steps.length} 步)`;
   btnClearSelection.classList.add('hidden');
 
-  const warningsHtml = assemblyPlan.warnings.length
-    ? `<div class="kv-section"><div class="kv-title">装配预警 (${assemblyPlan.warnings.length})</div>${assemblyPlan.warnings
-        .map((w) => `<div class="conflict-item error">${escHtml(w)}</div>`)
-        .join('')}</div>`
+  // Conflict-minimization suggestion banner (shown when switching axis strictly lowers violations)
+  const conflictSum = assemblyPlan.axisConflictSummary;
+  const suggestAxis = conflictSum?.suggest_axis;
+  const suggestAxisLabel = suggestAxis === 'Z' ? '前中后' : '左中右';
+  const suggestBannerHtml = suggestAxis
+    ? `<div class="axis-suggest-bar">
+        <span>当前方向存在 <strong>${escHtml(conflictSum.current_conflicts)}</strong> 处冲突，切换至「${suggestAxisLabel}」可降至 <strong>${escHtml(conflictSum.other_conflicts)}</strong> 处</span>
+        <button type="button" class="btn-link axis-suggest-btn" data-switch-axis="${suggestAxis}">切换</button>
+      </div>`
     : '';
 
+  // Grouped collapsible warnings (<details> collapsed by default, internal J_xx_ IDs stripped)
+  const rawStructured = Array.isArray(assemblyPlan.structured_warnings) && assemblyPlan.structured_warnings.length
+    ? assemblyPlan.structured_warnings
+    : (assemblyPlan.warnings || []).map((text) => ({ text }));
+  let warningsHtml = '';
+  if (rawStructured.length > 0 || suggestBannerHtml) {
+    const groups = new Map();
+    for (const sw of rawStructured) {
+      const { rule, label } = classifyWarningRule(sw);
+      const cleanText = sanitizePreviewWarningText(typeof sw === 'string' ? sw : sw.text);
+      if (!cleanText) continue;
+      if (!groups.has(rule)) groups.set(rule, { label, items: [] });
+      groups.get(rule).items.push(cleanText);
+    }
+    const groupsHtml = Array.from(groups.values())
+      .map(
+        (g) => `<details class="warn-group">
+          <summary class="warn-group-summary">
+            <span class="warn-group-title">${escHtml(g.label)}</span>
+            <span class="warn-group-count">${g.items.length} 处</span>
+          </summary>
+          <div class="warn-group-list">${g.items.map((txt) => `<div class="warn-group-item">${escHtml(txt)}</div>`).join('')}</div>
+        </details>`
+      )
+      .join('');
+    warningsHtml = `<div class="kv-section">
+      ${suggestBannerHtml}
+      ${groupsHtml ? `<div class="kv-title">装配预警（${rawStructured.length}）</div>${groupsHtml}` : ''}
+    </div>`;
+  }
+
   const totalSteps = assemblyPlan.steps.length;
+  let lastAsmId = null;
   const cardsHtml = assemblyPlan.steps
     .map((st, idx) => {
       const isCur = idx === previewStepIdx;
       const isDone = idx < previewStepIdx;
+      if (st.is_overview) {
+        const asmCount = (assemblyPlan.assemblies || []).length;
+        const totalProfiles = (st.visible_profile_ids || st.assembly_profile_ids || []).length;
+        const overviewDivider = `<div class="asm-group-divider"><span>全部成品</span><span class="muted">共 ${escHtml(asmCount)} 个成品 · ${escHtml(totalProfiles)} 根</span></div>`;
+        return `${overviewDivider}<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}" data-goto-step="${idx}">
+        <div class="step-card-head">
+          <div class="step-card-title-wrap">
+            <span class="step-badge">${escHtml(st.step_index)}</span>
+            <span class="asm-step-pill">全景总览</span>
+            <span class="step-card-title" title="${escHtml(st.title)}">${escHtml(st.title)}</span>
+          </div>
+        </div>
+        <div class="step-card-meta">
+          <span>完工展示态</span>
+          <span>画面 ${escHtml(totalProfiles)} 根</span>
+        </div>
+      </div>`;
+      }
+      let asmDividerHtml = '';
+      if (isMultiAsm && st.assembly_id && st.assembly_id !== lastAsmId) {
+        lastAsmId = st.assembly_id;
+        asmDividerHtml = `<div class="asm-group-divider"><span>${escHtml(st.assembly_name || st.assembly_id)}</span><span class="muted">${escHtml(st.assembly_step_total || 1)} 步 · ${escHtml((st.assembly_profile_ids || []).length)} 根</span></div>`;
+      }
       const hwChips = (st.hardware || [])
         .map((h) => `<span class="step-hw-chip">${escHtml(h.name)} ×${escHtml(h.qty)}</span>`)
         .join('');
       const notesHtml = (st.constraint_notes || []).length
-        ? `<div class="step-note">⚠ ${escHtml(st.constraint_notes.slice(0, 2).join('；'))}</div>`
+        ? `<div class="step-note">⚠ ${escHtml(st.constraint_notes.slice(0, 2).map((n) => sanitizePreviewWarningText(n)).join('；'))}</div>`
         : '';
       const looseIds = Array.isArray(st.loose_new_profile_ids) ? st.loose_new_profile_ids : (st.new_profile_ids || st.profile_ids);
       const lockedCam = assemblyOverrides?.step_cameras?.[st.id];
@@ -6077,7 +6433,7 @@ function renderPreviewInspector() {
                     <span>#${escHtml(pid)} (${escHtml(lenStr)})</span>
                     <span class="step-move-btns">
                       <button type="button" class="step-mini-btn" data-move-pid="${escHtml(pid)}" data-move-dir="-1" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                      <button type="button" class="step-mini-btn" data-move-pid="${escHtml(pid)}" data-move-dir="1" ${idx === totalSteps - 1 ? 'disabled' : ''}>↓</button>
+                      <button type="button" class="step-mini-btn" data-move-pid="${escHtml(pid)}" data-move-dir="1" ${idx >= totalSteps - 1 || assemblyPlan.steps[idx + 1]?.is_overview ? 'disabled' : ''}>↓</button>
                     </span>
                   </div>`;
                 })
@@ -6092,11 +6448,15 @@ function renderPreviewInspector() {
       const countText = (st.step_kind === 'merge' && st.merged_subassemblies?.length && looseIds.length === 0)
         ? '无新增散件'
         : `${looseIds.length} 根型材`;
-      return `<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}${st.has_cycle_warning ? ' has-cycle' : ''}" data-goto-step="${idx}">
+      const asmStepBadge = isMultiAsm && st.assembly_step_total
+        ? `<span class="asm-step-pill">${escHtml(st.assembly_step_index)}/${escHtml(st.assembly_step_total)}</span>`
+        : '';
+      return `${asmDividerHtml}<div class="step-card${isCur ? ' active' : isDone ? ' done' : ''}${st.has_cycle_warning ? ' has-cycle' : ''}" data-goto-step="${idx}">
         <div class="step-card-head">
           <div class="step-card-title-wrap">
             <span class="step-badge">${escHtml(st.step_index)}</span>
             ${kindTag}
+            ${asmStepBadge}
             <span class="step-card-title" title="${escHtml(st.title)}">${escHtml(st.title)}</span>
           </div>
           <button type="button" class="step-mini-btn" data-rename-step="${escHtml(st.id)}" title="重命名此步骤">✎</button>
@@ -6136,9 +6496,10 @@ function renderPreviewInspector() {
     ${cardsHtml}
   `;
 
-  inspectorBodyEl.querySelectorAll('[data-axis-mode]').forEach((btn) => {
+  inspectorBodyEl.querySelectorAll('[data-axis-mode], [data-switch-axis]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const nextMode = btn.dataset.axisMode === 'X' || btn.dataset.axisMode === 'Z' ? btn.dataset.axisMode : 'auto';
+      const rawAxis = btn.dataset.switchAxis || btn.dataset.axisMode;
+      const nextMode = rawAxis === 'X' || rawAxis === 'Z' ? rawAxis : 'auto';
       if ((assemblyOverrides?.span_axis_mode || 'auto') === nextMode) return;
       pushHistory();
       // Atomic switch: clear stale profile_step_map & step_titles from previous axis
@@ -6199,7 +6560,7 @@ function renderPreviewInspector() {
       const pid = btn.dataset.movePid;
       const dir = Number(btn.dataset.moveDir);
       const targetOneBased = previewStepIdx + 1 + dir;
-      if (targetOneBased < 1 || targetOneBased > assemblyPlan.steps.length) return;
+      if (targetOneBased < 1 || targetOneBased > assemblyPlan.steps.length || assemblyPlan.steps[targetOneBased - 1]?.is_overview) return;
       pushHistory();
       assemblyOverrides = assemblyOverrides || { span_axis_mode: 'auto', profile_step_map: {}, step_titles: {}, step_cameras: {} };
       assemblyOverrides.profile_step_map = assemblyOverrides.profile_step_map || {};
@@ -6266,6 +6627,9 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
   const prevSize = new THREE.Vector2();
   renderer.getSize(prevSize);
   const prevPixelRatio = renderer.getPixelRatio();
+  const prevCamPos = camera.position.clone();
+  const prevCamAspect = camera.aspect;
+  const prevTarget = controls.target.clone();
   const prevMeshStates = profileMeshes.map((m) => ({
     m,
     vis: m.visible,
@@ -6279,6 +6643,14 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
       vis: ch.visible,
       color: ch.material?.color ? ch.material.color.getHex() : null,
       op: ch.material?.opacity ?? null,
+      strips: ch.userData?.isSlotStrips
+        ? ch.children.map((strip) => ({
+            strip,
+            trans: strip.material?.transparent ?? null,
+            op: strip.material?.opacity ?? null,
+            dw: strip.material?.depthWrite ?? null,
+          }))
+        : null,
     })),
   }));
 
@@ -6289,16 +6661,58 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     groundAxesGroup.visible = false;
     scene.background = new THREE.Color(0xffffff);
 
-    const curSet = new Set(step.highlight_profile_ids || step.new_profile_ids || step.profile_ids || []);
-    const doneSet = new Set(step.existing_profile_ids || []);
-    const visSet = new Set(step.visible_profile_ids || [...doneSet, ...curSet]);
+    const isMultiAsm = (assemblyPlan?.assemblies?.length || 0) > 1;
+    const isOverviewStep = Boolean(step?.is_overview);
+    const curAsmSet = isMultiAsm && !isOverviewStep && Array.isArray(step.assembly_profile_ids) && step.assembly_profile_ids.length
+      ? new Set(step.assembly_profile_ids.map(String))
+      : null;
+
+    const curSet = new Set((step.highlight_profile_ids || step.new_profile_ids || step.profile_ids || []).map(String));
+    const doneSet = new Set((step.existing_profile_ids || []).map(String));
+    const visSet = new Set((step.visible_profile_ids || [...doneSet, ...curSet]).map(String));
 
     const box = new THREE.Box3();
     for (const m of profileMeshes) {
-      const pid = m.userData.id;
-      const isCur = curSet.has(pid);
-      const isDone = !isCur && doneSet.has(pid);
-      if (visSet.has(pid) && (isCur || isDone)) {
+      const pidStr = String(m.userData.id);
+      if (isOverviewStep) {
+        // Panorama overview step: show ALL assemblies in normal finished aluminum solid color
+        m.visible = true;
+        m.material.visible = true;
+        m.material.color.setHex(COLORS.profileDefault);
+        m.material.transparent = false;
+        m.material.opacity = 1.0;
+        m.material.depthWrite = true;
+        m.children.forEach((ch) => {
+          if (ch.userData?.isSlotStrips) {
+            ch.visible = true;
+            ch.children.forEach((strip) => {
+              if (strip.material) {
+                strip.material.transparent = true;
+                strip.material.opacity = 0.85;
+                strip.material.depthWrite = true;
+              }
+            });
+          } else if (ch.material) {
+            ch.visible = true;
+            ch.material.color.setHex(COLORS.edgeDefault);
+            ch.material.opacity = 0.95;
+          }
+        });
+        const p = m.userData.data;
+        const halfSec = Math.max(Number(p.width_mm) || 0, Number(p.height_mm) || 0, Number(p.series) || 40) * 0.55;
+        box.expandByPoint(new THREE.Vector3(p.start_xyz[0] - halfSec, p.start_xyz[1] - halfSec, p.start_xyz[2] - halfSec));
+        box.expandByPoint(new THREE.Vector3(p.start_xyz[0] + halfSec, p.start_xyz[1] + halfSec, p.start_xyz[2] + halfSec));
+        box.expandByPoint(new THREE.Vector3(p.end_xyz[0] - halfSec, p.end_xyz[1] - halfSec, p.end_xyz[2] - halfSec));
+        box.expandByPoint(new THREE.Vector3(p.end_xyz[0] + halfSec, p.end_xyz[1] + halfSec, p.end_xyz[2] + halfSec));
+        continue;
+      }
+      if (curAsmSet && !curAsmSet.has(pidStr)) {
+        m.visible = false;
+        continue;
+      }
+      const isCur = curSet.has(pidStr);
+      const isDone = !isCur && doneSet.has(pidStr);
+      if (visSet.has(pidStr) && (isCur || isDone)) {
         m.visible = true;
         m.material.visible = true;
         m.material.transparent = false;
@@ -6318,8 +6732,11 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
           }
         });
         const p = m.userData.data;
-        box.expandByPoint(new THREE.Vector3(...p.start_xyz));
-        box.expandByPoint(new THREE.Vector3(...p.end_xyz));
+        const halfSec = Math.max(Number(p.width_mm) || 0, Number(p.height_mm) || 0, Number(p.series) || 40) * 0.55;
+        box.expandByPoint(new THREE.Vector3(p.start_xyz[0] - halfSec, p.start_xyz[1] - halfSec, p.start_xyz[2] - halfSec));
+        box.expandByPoint(new THREE.Vector3(p.start_xyz[0] + halfSec, p.start_xyz[1] + halfSec, p.start_xyz[2] + halfSec));
+        box.expandByPoint(new THREE.Vector3(p.end_xyz[0] - halfSec, p.end_xyz[1] - halfSec, p.end_xyz[2] - halfSec));
+        box.expandByPoint(new THREE.Vector3(p.end_xyz[0] + halfSec, p.end_xyz[1] + halfSec, p.end_xyz[2] + halfSec));
       } else {
         m.visible = false;
       }
@@ -6330,34 +6747,37 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     renderer.setPixelRatio(1);
     renderer.setSize(snapW, snapH, false);
 
+    const lockedPos = lockedCam?.pos || lockedCam?.position;
+    const hasLockedCam = Array.isArray(lockedPos) && lockedPos.length === 3 && Array.isArray(lockedCam?.target) && lockedCam.target.length === 3;
     const snapCam = new THREE.PerspectiveCamera(40, snapW / snapH, 10, 50000);
-    if (lockedCam && Array.isArray(lockedCam.pos) && Array.isArray(lockedCam.target)) {
-      snapCam.position.set(...lockedCam.pos);
+    if (hasLockedCam) {
+      snapCam.position.set(...lockedPos);
       snapCam.lookAt(...lockedCam.target);
+      snapCam.updateProjectionMatrix();
+      snapCam.updateMatrixWorld(true);
     } else {
-      const center = new THREE.Vector3();
-      const size = new THREE.Vector3();
-      box.getCenter(center);
-      box.getSize(size);
-      const maxDim = Math.max(size.x, size.y, size.z, 250);
-      const dist = (maxDim / (2 * Math.tan(THREE.MathUtils.degToRad(snapCam.fov) / 2))) * 1.48;
-      // Pick subtle side-angle offset per step for visual clarity
-      const dir = new THREE.Vector3(0.92, 0.56, 1.12).normalize();
-      snapCam.position.copy(center).addScaledVector(dir, dist);
-      snapCam.lookAt(center);
+      const refCam = (isMultiAsm || isOverviewStep) ? computeStepTargetCamera(step) : null;
+      const viewDir = refCam
+        ? refCam.position.clone().sub(refCam.target).normalize()
+        : new THREE.Vector3(0.92, 0.56, 1.12).normalize();
+      fitCameraToBox3(snapCam, box, viewDir, 0.76);
     }
-    snapCam.updateProjectionMatrix();
-    snapCam.updateMatrixWorld(true);
 
     renderer.render(scene, snapCam);
     const dataUrl = renderer.domElement.toDataURL('image/png');
+
+    if (isOverviewStep) {
+      return { dataUrl, callouts: [], processCallouts: [] };
+    }
 
     // Project midpoint ONLY for first-time loose new profiles (avoid re-labeling pre-assembled subassemblies)
     const callouts = [];
     const calloutIds = Array.isArray(step.loose_new_profile_ids) ? step.loose_new_profile_ids : (step.profile_ids || []);
     for (const pid of calloutIds) {
+      const pidStr = String(pid);
+      if (curAsmSet && (!curAsmSet.has(pidStr) || !visSet.has(pidStr))) continue;
       const p = getProfileById(pid);
-      const info = partIndex?.byProfileId?.get(String(pid));
+      const info = partIndex?.byProfileId?.get(pidStr);
       if (!p || !info) continue;
       const mid = new THREE.Vector3(
         (p.start_xyz[0] + p.end_xyz[0]) / 2,
@@ -6365,10 +6785,13 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
         (p.start_xyz[2] + p.end_xyz[2]) / 2
       );
       mid.project(snapCam);
+      const nx = (mid.x + 1) * 0.5;
+      const ny = (1 - mid.y) * 0.5;
+      if (isMultiAsm && (mid.z > 1 || nx < -0.02 || nx > 1.02 || ny < -0.02 || ny > 1.02)) continue;
       callouts.push({
         part_no: info.part_no,
-        nx: (mid.x + 1) * 0.5,
-        ny: (1 - mid.y) * 0.5,
+        nx,
+        ny,
       });
     }
 
@@ -6378,12 +6801,19 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
     const jointById = new Map((currentPayload?.joints || []).map((x) => [x.joint_id, x]));
     for (const jid of step.joint_ids || []) {
       const jObj = jointById.get(jid);
+      if (!jObj) continue;
+      if (curAsmSet) {
+        const srcOk = jObj.src_profile_id == null || curAsmSet.has(String(jObj.src_profile_id));
+        const dstOk = jObj.dst_profile_id == null || curAsmSet.has(String(jObj.dst_profile_id));
+        if (!srcOk || !dstOk) continue;
+      }
       const code = getJointGuideCode(jObj);
-      if (!jObj || !code || !Array.isArray(jObj.contact_point_xyz)) continue;
+      if (!code || !Array.isArray(jObj.contact_point_xyz)) continue;
       const pt = new THREE.Vector3(...jObj.contact_point_xyz);
       pt.project(snapCam);
       const nx = (pt.x + 1) * 0.5;
       const ny = (1 - pt.y) * 0.5;
+      if (isMultiAsm && (pt.z > 1 || nx < -0.02 || nx > 1.02 || ny < -0.02 || ny > 1.02)) continue;
       const isDup = processCallouts.some(
         (pc) => pc.code === code && Math.hypot(pc.nx - nx, pc.ny - ny) < 0.045
       );
@@ -6411,10 +6841,24 @@ function captureManualStepSnapshot(step, allSteps, stepIdx, partIndex, lockedCam
         ch.ch.visible = ch.vis;
         if (ch.color !== null && ch.ch.material?.color) ch.ch.material.color.setHex(ch.color);
         if (ch.op !== null && ch.ch.material) ch.ch.material.opacity = ch.op;
+        if (ch.strips) {
+          for (const sp of ch.strips) {
+            if (sp.strip.material) {
+              if (sp.trans !== null) sp.strip.material.transparent = sp.trans;
+              if (sp.op !== null) sp.strip.material.opacity = sp.op;
+              if (sp.dw !== null) sp.strip.material.depthWrite = sp.dw;
+            }
+          }
+        }
       }
     }
     renderer.setPixelRatio(prevPixelRatio);
     renderer.setSize(prevSize.x, prevSize.y, false);
+    camera.position.copy(prevCamPos);
+    camera.aspect = prevCamAspect;
+    camera.updateProjectionMatrix();
+    controls.target.copy(prevTarget);
+    controls.update();
     renderer.render(scene, camera);
   }
 }
