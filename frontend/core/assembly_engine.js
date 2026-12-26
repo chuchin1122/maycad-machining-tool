@@ -1108,11 +1108,142 @@ function buildAxisSteps(subassemblies, annotatedJoints, dagEdges, jointsById, al
 }
 
 /**
- * Build full AssemblyPlan with physical DAG, deadlock warnings,
- * physics-driven independent subassemblies & merge steps, and manual override support.
+ * Split profiles into connected components using undirected BFS over rigid joints.
+ * Sorted by profile count DESC, then bounding-box volume DESC.
  */
-export function buildAssemblyPlan(model, joints = [], annotations = {}, compileResult = null, assemblyOverrides = null) {
+function splitConnectedComponents(profiles, joints = []) {
+  if (!profiles.length) return [];
+  const byId = new Map(profiles.map((p) => [String(p.id), p]));
+  const adj = new Map();
+  for (const p of profiles) adj.set(String(p.id), new Set());
+  for (const j of joints || []) {
+    const a = String(j.src_profile_id);
+    const b = String(j.dst_profile_id);
+    if (!byId.has(a) || !byId.has(b) || a === b) continue;
+    adj.get(a).add(b);
+    adj.get(b).add(a);
+  }
+
+  const visited = new Set();
+  const comps = [];
+  for (const p of profiles) {
+    const startId = String(p.id);
+    if (visited.has(startId)) continue;
+    const queue = [startId];
+    visited.add(startId);
+    const compIds = [];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      compIds.push(cur);
+      for (const nxt of adj.get(cur) || []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    const compProfiles = compIds.map((id) => byId.get(id)).filter(Boolean);
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const cp of compProfiles) {
+      const pad = Math.max(Number(cp.section_w || 0), Number(cp.section_h || 0), 20) * 0.5;
+      for (const pt of [cp.start_xyz, cp.end_xyz]) {
+        if (!Array.isArray(pt) || pt.length < 3) continue;
+        minX = Math.min(minX, pt[0] - pad); maxX = Math.max(maxX, pt[0] + pad);
+        minY = Math.min(minY, pt[1] - pad); maxY = Math.max(maxY, pt[1] + pad);
+        minZ = Math.min(minZ, pt[2] - pad); maxZ = Math.max(maxZ, pt[2] + pad);
+      }
+    }
+    const volume = Number.isFinite(minX)
+      ? Math.max(0, maxX - minX) * Math.max(0, maxY - minY) * Math.max(0, maxZ - minZ)
+      : 0;
+    const compIdSet = new Set(compIds);
+    const compJoints = (joints || []).filter(
+      (j) => compIdSet.has(String(j.src_profile_id)) && compIdSet.has(String(j.dst_profile_id))
+    );
+    comps.push({
+      profileIds: compIds,
+      profiles: compProfiles,
+      joints: compJoints,
+      volume,
+    });
+  }
+
+  comps.sort((a, b) => {
+    if (b.profiles.length !== a.profiles.length) return b.profiles.length - a.profiles.length;
+    if (b.volume !== a.volume) return b.volume - a.volume;
+    return String(a.profileIds[0] || '').localeCompare(String(b.profileIds[0] || ''));
+  });
+  return comps;
+}
+
+/**
+ * Evaluate exact physical DAG violation count for a candidate step list.
+ * Used to pick the lowest-conflict axis in `auto` mode and surface switch suggestions.
+ */
+function countPlanAxisViolations(candidateSteps, dagEdges, jointsById) {
+  const nonEmpty = (candidateSteps || []).filter((st) => (st.new_profile_ids || []).length > 0);
+  const profileToStepIdx = new Map();
+  const mergeArrivalStep = new Map();
+  const jointToStepIdx = new Map();
+  nonEmpty.forEach((st, idx) => {
+    const newIds = (st.new_profile_ids || []).map(String);
+    const visIds = new Set((st.visible_profile_ids || [...(st.existing_profile_ids || []), ...newIds]).map(String));
+    const isMerge = (st.step_kind || st.kind) === 'merge';
+    for (const pid of newIds) {
+      if (!profileToStepIdx.has(pid)) profileToStepIdx.set(pid, idx);
+      if (isMerge) mergeArrivalStep.set(pid, idx);
+    }
+    for (const jid of st.joint_ids || []) {
+      const j = jointsById.get(jid);
+      if (j && visIds.has(String(j.src_profile_id)) && visIds.has(String(j.dst_profile_id))) {
+        jointToStepIdx.set(jid, idx);
+      }
+    }
+  });
+  const checkBlockerStep = (pid) => {
+    const k = String(pid);
+    return mergeArrivalStep.has(k) ? mergeArrivalStep.get(k) : profileToStepIdx.get(k);
+  };
+  const byRule = {
+    short_before_long: 0,
+    tool_clearance: 0,
+    whistle_slide_clearance: 0,
+    whistle_slot_entry: 0,
+  };
+  let total = 0;
+  for (const e of dagEdges || []) {
+    if (e.rule === 'short_before_long') {
+      const a = jointToStepIdx.get(e.from.slice(2));
+      const b = jointToStepIdx.get(e.to.slice(2));
+      if (a !== undefined && b !== undefined && a > b) {
+        byRule.short_before_long += 1;
+        total += 1;
+      }
+    } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') {
+      const a = jointToStepIdx.get(e.from.slice(2));
+      const b = checkBlockerStep(e.to.slice(2));
+      if (a !== undefined && b !== undefined && a > b) {
+        byRule[e.rule] = (byRule[e.rule] || 0) + 1;
+        total += 1;
+      }
+    }
+  }
+  return { total, byRule };
+}
+
+/**
+ * Build an assembly plan scoped to a single connected component (or full single-frame model).
+ */
+function buildSingleAssemblyPlan(model, joints = [], annotations = {}, compileResult = null, assemblyOverrides = null, meta = {}) {
+  const assemblyId = meta.assembly_id || 'A1';
+  const assemblyIndex = meta.assembly_index || 1;
+  const assemblyName = meta.assembly_name || '主框架';
+  const idPrefix = meta.idPrefix || '';
+  const isStandaloneSmall = Boolean(meta.forceSingleFrameStep);
+
   const profiles = model?.profiles || [];
+  const allCompProfileIds = profiles.map((p) => String(p.id));
   const profilesById = new Map(profiles.map((p) => [String(p.id), p]));
   const jointsById = new Map((joints || []).map((j) => [String(j.joint_id), j]));
   const overrides = assemblyOverrides && typeof assemblyOverrides === 'object' ? assemblyOverrides : {};
@@ -1120,9 +1251,15 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   const profileStepOverrides = overrides.profile_step_map && typeof overrides.profile_step_map === 'object' ? overrides.profile_step_map : {};
   const requestedMode = overrides.span_axis_mode === 'X' || overrides.span_axis_mode === 'Z' ? overrides.span_axis_mode : 'auto';
 
-  // 1. Soft decomposition (used for fallback & explicit X/Z override)
+  // 1. Soft decomposition (both X & Z evaluated for fallback and conflict comparison)
   const soft = computeSoftDecomposition(profiles, joints, requestedMode);
   const warnings = [...(soft.axisWarnings || [])];
+  const structuredWarnings = (soft.axisWarnings || []).map((msg) => ({
+    rule: 'axis_info',
+    label: '拆解方向提示',
+    text: msg,
+    assembly_id: assemblyId,
+  }));
 
   // 2. Build Hard-Constraint DAG (all physical rules, zero false C -> A reversals!)
   const dagNodes = profiles.map((p) => `p:${String(p.id)}`);
@@ -1284,27 +1421,115 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
   if (hasCycle) {
     for (const cyc of cycles) {
       const labels = cyc.map((n) => (n.startsWith('p:') ? `型材#${n.slice(2)}` : n.slice(2)));
-      warnings.push(`检测到物理装配死锁环路（请调整工艺或人工调整步骤）：${labels.join(' ↔ ')}`);
+      const msg = `检测到物理装配死锁环路（请调整工艺或人工调整步骤）：${labels.join(' ↔ ')}`;
+      warnings.push(msg);
+      structuredWarnings.push({ rule: 'cycle', label: '装配死锁环路', text: msg, assembly_id: assemblyId });
     }
   }
 
-  // 4. Plan steps: prefer physics-driven subassembly planner when in 'auto' mode
+  // 4. Plan steps:
+  //    - Small independent frame component (<=6 profiles in multi-assembly model): 1 standalone frame step
+  //    - Otherwise compare X / Z physical conflicts; in `auto` mode pick fewest-conflict plan
+  //      (keeping physics-driven plan when it ties or beats X/Z for 100% single-assembly compatibility).
   let plannedSteps = null;
   let finalSubassemblies = soft.subassemblies;
   let finalSpanAxis = soft.spanAxis;
 
-  if (requestedMode === 'auto' && !hasCycle) {
-    const physPlan = buildPhysicsDrivenSteps(
-      profiles, joints, annotatedJoints, annotations, dagEdges, whistleBarriers, jointsById, profilesById
-    );
-    if (physPlan && physPlan.steps.length > 0) {
+  const candXDecomp = evaluateAxisDecomposition(profiles, joints, 'X');
+  const candZDecomp = evaluateAxisDecomposition(profiles, joints, 'Z');
+  const stepsX = buildAxisSteps(candXDecomp.subassemblies, annotatedJoints, dagEdges, jointsById, joints, hasCycle);
+  const stepsZ = buildAxisSteps(candZDecomp.subassemblies, annotatedJoints, dagEdges, jointsById, joints, hasCycle);
+  const violX = countPlanAxisViolations(stepsX, dagEdges, jointsById);
+  const violZ = countPlanAxisViolations(stepsZ, dagEdges, jointsById);
+
+  if (isStandaloneSmall) {
+    const compIds = [...allCompProfileIds];
+    const singleStep = {
+      id: `${assemblyId}_frame`,
+      step_kind: 'subassembly',
+      kind: 'subassembly',
+      subassembly_id: `${assemblyId}_FRAME`,
+      subassembly_label: assemblyName,
+      merged_subassemblies: [],
+      base_name: assemblyName,
+      new_profile_ids: compIds,
+      highlight_profile_ids: compIds,
+      existing_profile_ids: [],
+      visible_profile_ids: compIds,
+      joint_ids: [],
+      constraint_notes: [],
+    };
+    assignJointsToSteps([singleStep], annotatedJoints);
+    plannedSteps = [singleStep];
+    finalSubassemblies = [{
+      id: `${assemblyId}_frame`,
+      kind: 'subassembly',
+      name: assemblyName,
+      plane_axis: soft.spanAxis,
+      plane_coord_mm: 0,
+      profile_ids: compIds,
+    }];
+    finalSpanAxis = soft.spanAxis;
+  } else if (requestedMode === 'auto') {
+    let physPlan = null;
+    let violPhys = null;
+    if (!hasCycle) {
+      const candidate = buildPhysicsDrivenSteps(
+        profiles, joints, annotatedJoints, annotations, dagEdges, whistleBarriers, jointsById, profilesById
+      );
+      if (candidate && candidate.steps.length > 0) {
+        physPlan = candidate;
+        violPhys = countPlanAxisViolations(candidate.steps, dagEdges, jointsById);
+      }
+    }
+    // Axis winner strictly minimizes physical conflicts; tie falls back to geometric heuristic (`soft.spanAxis`)
+    let bestAxis = soft.spanAxis;
+    let bestAxisSteps = soft.spanAxis === 'Z' ? stepsZ : stepsX;
+    let bestAxisSub = soft.spanAxis === 'Z' ? candZDecomp.subassemblies : candXDecomp.subassemblies;
+    let bestAxisViol = soft.spanAxis === 'Z' ? violZ : violX;
+    if (violZ.total < violX.total) {
+      bestAxis = 'Z';
+      bestAxisSteps = stepsZ;
+      bestAxisSub = candZDecomp.subassemblies;
+      bestAxisViol = violZ;
+    } else if (violX.total < violZ.total) {
+      bestAxis = 'X';
+      bestAxisSteps = stepsX;
+      bestAxisSub = candXDecomp.subassemblies;
+      bestAxisViol = violX;
+    }
+
+    if (physPlan && violPhys.total <= bestAxisViol.total) {
       plannedSteps = physPlan.steps;
       finalSubassemblies = physPlan.subassemblies;
       finalSpanAxis = physPlan.spanAxis;
+    } else {
+      plannedSteps = bestAxisSteps;
+      finalSubassemblies = bestAxisSub;
+      finalSpanAxis = bestAxis;
     }
+  } else if (requestedMode === 'Z') {
+    plannedSteps = stepsZ;
+    finalSubassemblies = candZDecomp.subassemblies;
+    finalSpanAxis = 'Z';
+  } else {
+    plannedSteps = stepsX;
+    finalSubassemblies = candXDecomp.subassemblies;
+    finalSpanAxis = 'X';
   }
   if (!plannedSteps) {
     plannedSteps = buildAxisSteps(soft.subassemblies, annotatedJoints, dagEdges, jointsById, joints, hasCycle);
+  }
+
+  // Namespace step IDs for secondary assemblies so manual overrides / locked cameras never collide
+  if (idPrefix) {
+    plannedSteps = plannedSteps.map((st) => ({
+      ...st,
+      id: st.id.startsWith(idPrefix) ? st.id : `${idPrefix}${st.id}`,
+      subassembly_id: st.subassembly_id && !st.subassembly_id.startsWith(idPrefix)
+        ? `${idPrefix}${st.subassembly_id}`
+        : st.subassembly_id,
+    }));
   }
 
   // 5. Apply optional user manual profile-to-step overrides safely (keep zero empty steps!)
@@ -1402,6 +1627,11 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
       hardware: summarizeHardwareForJoints(jids, jointsById, annotations, profilesById, compileResult),
       constraint_notes: [...new Set(activeNotes)],
       has_cycle_warning: hasCycle && cycles.some((cyc) => cyc.some((n) => (n.startsWith('p:') ? newIds.includes(n.slice(2)) : jids.includes(n.slice(2))))),
+      assembly_id: assemblyId,
+      assembly_name: assemblyName,
+      assembly_step_index: idx + 1,
+      assembly_step_total: nonEmpty.length,
+      assembly_profile_ids: allCompProfileIds,
     };
   });
 
@@ -1417,29 +1647,228 @@ export function buildAssemblyPlan(model, joints = [], annotations = {}, compileR
     const k = String(pid);
     return mergeArrivalStep.has(k) ? mergeArrivalStep.get(k) : profileToStepIdx.get(k);
   };
+  const RULE_LABELS = {
+    short_before_long: '同腔体正交穿插',
+    tool_clearance: '扳手通道遮挡',
+    whistle_slide_clearance: '口哨滑入通道遮挡',
+    whistle_slot_entry: '预埋螺母槽口封死',
+  };
   for (const e of dagEdges) {
     if (e.rule === 'short_before_long') {
       const a = jointToStepIdx.get(e.from.slice(2));
       const b = jointToStepIdx.get(e.to.slice(2));
       if (a !== undefined && b !== undefined && a > b) {
-        warnings.push(`步骤顺序违反物理约束：${e.reason}（当前第 ${a + 1} 步晚于第 ${b + 1} 步）`);
+        const msg = `步骤顺序违反物理约束：${e.reason}（当前第 ${a + 1} 步晚于第 ${b + 1} 步）`;
+        warnings.push(msg);
+        structuredWarnings.push({ rule: e.rule, label: RULE_LABELS[e.rule] || '物理约束', text: msg, step_a: a + 1, step_b: b + 1, assembly_id: assemblyId });
       }
     } else if (e.rule === 'tool_clearance' || e.rule === 'whistle_slide_clearance' || e.rule === 'whistle_slot_entry') {
       const a = jointToStepIdx.get(e.from.slice(2));
       const b = checkBlockerStep(e.to.slice(2));
       if (a !== undefined && b !== undefined && a > b) {
-        warnings.push(`步骤顺序违反物理约束：${e.reason}（当前第 ${a + 1} 步晚于第 ${b + 1} 步）`);
+        const msg = `步骤顺序违反物理约束：${e.reason}（当前第 ${a + 1} 步晚于第 ${b + 1} 步）`;
+        warnings.push(msg);
+        structuredWarnings.push({ rule: e.rule, label: RULE_LABELS[e.rule] || '物理约束', text: msg, step_a: a + 1, step_b: b + 1, assembly_id: assemblyId });
       }
     }
   }
+
+  const finalViol = countPlanAxisViolations(finalSteps, dagEdges, jointsById);
+  const otherAxis = finalSpanAxis === 'X' ? 'Z' : 'X';
+  const otherViol = otherAxis === 'Z' ? violZ.total : violX.total;
+  const axisConflictSummary = {
+    current_axis: finalSpanAxis,
+    other_axis: otherAxis,
+    current_conflicts: finalViol.total,
+    other_conflicts: otherViol,
+    X: violX.total,
+    Z: violZ.total,
+    suggest_axis: (!isStandaloneSmall && otherViol < finalViol.total) ? otherAxis : null,
+  };
+
+  const assemblies = [{
+    assembly_id: assemblyId,
+    assembly_index: assemblyIndex,
+    assembly_name: assemblyName,
+    profile_ids: allCompProfileIds,
+    profile_count: allCompProfileIds.length,
+    step_count: finalSteps.length,
+    span_axis: finalSpanAxis,
+    is_small_frame: isStandaloneSmall,
+    conflict_count: finalViol.total,
+  }];
 
   return {
     schema_version: '2.0',
     span_axis_mode: soft.spanAxisMode,
     primary_span_axis: finalSpanAxis,
     subassemblies: finalSubassemblies,
+    assemblies,
     steps: finalSteps,
     dag: { nodes: dagNodes, edges: dagEdges, cycles },
     warnings: [...new Set(warnings)],
+    structured_warnings: structuredWarnings,
+    axisConflictSummary,
+  };
+}
+
+/**
+ * Build full AssemblyPlan with automatic connected-component splitting (multi-product support),
+ * conflict-minimizing `auto` axis selection, physical DAG, deadlock warnings, and manual overrides.
+ * Single-component models remain 100% backward compatible in step structure and naming.
+ */
+export function buildAssemblyPlan(model, joints = [], annotations = {}, compileResult = null, assemblyOverrides = null) {
+  const profiles = model?.profiles || [];
+  const components = splitConnectedComponents(profiles, joints);
+
+  // Single-component (or empty) fast path: 100% backward compatible naming & step structure
+  if (components.length <= 1) {
+    return buildSingleAssemblyPlan(model, joints, annotations, compileResult, assemblyOverrides, {
+      assembly_id: 'A1',
+      assembly_index: 1,
+      assembly_name: '主框架',
+      idPrefix: '',
+    });
+  }
+
+  // Multi-component path: plan each connected component independently and concatenate serially
+  const overrides = assemblyOverrides && typeof assemblyOverrides === 'object' ? assemblyOverrides : {};
+  const requestedMode = overrides.span_axis_mode === 'X' || overrides.span_axis_mode === 'Z' ? overrides.span_axis_mode : 'auto';
+  const allAssemblies = [];
+  const allSteps = [];
+  const allSubassemblies = [];
+  const allNodes = [];
+  const allEdges = [];
+  const allCycles = [];
+  const allWarnings = [];
+  const allStructuredWarnings = [];
+  const cumulativeGlobal = [];
+  let sumCurConflicts = 0;
+  let sumXConflicts = 0;
+  let sumZConflicts = 0;
+  let primaryAxis = 'X';
+  let mainSummary = null;
+
+  components.forEach((comp, cIdx) => {
+    const assemblyId = `A${cIdx + 1}`;
+    const assemblyIndex = cIdx + 1;
+    const isSmallStandalone = cIdx > 0 && comp.profiles.length <= 6;
+    const assemblyName = cIdx === 0
+      ? '成品 1（主框架）'
+      : (isSmallStandalone ? `成品 ${assemblyIndex}（独立小框）` : `成品 ${assemblyIndex}（独立框体）`);
+
+    const subModel = { ...model, profiles: comp.profiles };
+    const subPlan = buildSingleAssemblyPlan(subModel, comp.joints, annotations, compileResult, overrides, {
+      assembly_id: assemblyId,
+      assembly_index: assemblyIndex,
+      assembly_name: assemblyName,
+      idPrefix: cIdx === 0 ? '' : `${assemblyId}_`,
+      forceSingleFrameStep: isSmallStandalone,
+    });
+
+    if (cIdx === 0) {
+      primaryAxis = subPlan.primary_span_axis;
+      mainSummary = subPlan.axisConflictSummary;
+    }
+    sumCurConflicts += subPlan.axisConflictSummary.current_conflicts;
+    sumXConflicts += subPlan.axisConflictSummary.X;
+    sumZConflicts += subPlan.axisConflictSummary.Z;
+
+    allAssemblies.push(...subPlan.assemblies);
+    allSubassemblies.push(...subPlan.subassemblies);
+    allNodes.push(...subPlan.dag.nodes);
+    allEdges.push(...subPlan.dag.edges);
+    allCycles.push(...subPlan.dag.cycles);
+
+    const stepTotalInComp = subPlan.steps.length;
+    const stepOffset = allSteps.length;
+    subPlan.steps.forEach((st, sIdx) => {
+      for (const pid of st.new_profile_ids || []) {
+        if (!cumulativeGlobal.includes(pid)) cumulativeGlobal.push(pid);
+      }
+      allSteps.push({
+        ...st,
+        step_index: stepOffset + sIdx + 1,
+        assembly_id: assemblyId,
+        assembly_name: assemblyName,
+        assembly_step_index: sIdx + 1,
+        assembly_step_total: stepTotalInComp,
+        assembly_profile_ids: comp.profileIds,
+        cumulative_profile_ids: [...cumulativeGlobal],
+      });
+    });
+
+    // Offset step numbers inside warning text so they match global step_index
+    for (const sw of subPlan.structured_warnings || []) {
+      const remapped = { ...sw, assembly_name: assemblyName };
+      if (sw.step_a !== undefined) remapped.step_a = sw.step_a + stepOffset;
+      if (sw.step_b !== undefined) remapped.step_b = sw.step_b + stepOffset;
+      if (stepOffset > 0 && sw.step_a !== undefined && sw.step_b !== undefined) {
+        remapped.text = sw.text.replace(
+          /（当前第 \d+ 步晚于第 \d+ 步）/,
+          `（当前第 ${remapped.step_a} 步晚于第 ${remapped.step_b} 步）`
+        );
+      }
+      allStructuredWarnings.push(remapped);
+      allWarnings.push(`[${assemblyName}] ${remapped.text}`);
+    }
+  });
+
+  // Append a clean finished-state panorama overview step for multi-product projects only
+  const allProjectProfileIds = profiles.map((p) => String(p.id));
+  allSteps.push({
+    step_index: allSteps.length + 1,
+    id: 'ALL_overview',
+    kind: 'overview',
+    step_kind: 'overview',
+    step_type: 'overview',
+    is_overview: true,
+    subassembly_id: 'ALL_OVERVIEW',
+    subassembly_label: '全部成品',
+    merged_subassemblies: [],
+    title: '全部成品全景总览',
+    profile_ids: [],
+    new_profile_ids: [],
+    highlight_profile_ids: [],
+    loose_new_profile_ids: [],
+    existing_profile_ids: [...allProjectProfileIds],
+    visible_profile_ids: [...allProjectProfileIds],
+    cumulative_profile_ids: [...allProjectProfileIds],
+    joint_ids: [],
+    joints: [],
+    step_joints: [],
+    hardware: [],
+    constraint_notes: [],
+    has_cycle_warning: false,
+    assembly_id: 'ALL',
+    assembly_name: '全部成品',
+    assembly_step_index: 1,
+    assembly_step_total: 1,
+    assembly_profile_ids: [...allProjectProfileIds],
+  });
+
+  const altAxis = primaryAxis === 'X' ? 'Z' : 'X';
+  const altTotal = altAxis === 'Z' ? sumZConflicts : sumXConflicts;
+  const axisConflictSummary = {
+    current_axis: primaryAxis,
+    other_axis: altAxis,
+    current_conflicts: sumCurConflicts,
+    other_conflicts: altTotal,
+    X: sumXConflicts,
+    Z: sumZConflicts,
+    suggest_axis: altTotal < sumCurConflicts ? altAxis : (mainSummary?.suggest_axis || null),
+  };
+
+  return {
+    schema_version: '2.1',
+    span_axis_mode: requestedMode,
+    primary_span_axis: primaryAxis,
+    subassemblies: allSubassemblies,
+    assemblies: allAssemblies,
+    steps: allSteps,
+    dag: { nodes: allNodes, edges: allEdges, cycles: allCycles },
+    warnings: [...new Set(allWarnings)],
+    structured_warnings: allStructuredWarnings,
+    axisConflictSummary,
   };
 }

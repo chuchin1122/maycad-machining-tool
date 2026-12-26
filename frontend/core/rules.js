@@ -146,7 +146,7 @@ export const BOM_EXTRAS_DEFAULT = {
     { key: 'bracket_screw', name: '角码配丝', spec: 'M8', unit: '颗', qty: 0, multiply_by_sets: true },
     { key: 'bracket_nut', name: '角码配母', spec: '40系列 M8', unit: '颗', qty: 0, multiply_by_sets: true },
     { key: 'end_cap_40', name: '40顶盖/堵头', spec: '40×40', unit: '个', qty: 0, multiply_by_sets: true },
-    { key: 'leveling_foot_40', name: '40脚杯/脚垫', spec: 'M8/40', unit: '个', qty: 0, multiply_by_sets: true },
+    { key: 'leveling_foot_40', name: '40脚套', spec: '40×40', unit: '个', qty: 0, multiply_by_sets: true },
     { key: 'tool_hex', name: '随货工具', spec: '内六角扳手', unit: '把', qty: 0, multiply_by_sets: false },
   ],
 };

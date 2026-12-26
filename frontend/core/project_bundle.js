@@ -7,7 +7,7 @@
 
 export const MCTOOL_FORMAT = 'mctool';
 export const MCTOOL_FORMAT_VERSION = 1;
-export const MCTOOL_APP_VERSION = 'v2.2.10';
+export const MCTOOL_APP_VERSION = 'v2.3.0';
 
 const UTF8_BOM_BYTES = new Uint8Array([0xef, 0xbb, 0xbf]);
 
