@@ -1,4 +1,4 @@
-# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.3.0)
+# MayCAD Aluminum Extrusion Machining, Cut-List & Assembly Tool (v2.4.0)
 
 [简体中文](./README.md)
 
@@ -12,7 +12,7 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
 
 ---
 
-## Key Features (v2.3.0)
+## Key Features (v2.4.0)
 
 - **Multi-Series Parsing & Physics Guards**
   - Supports `2020 / 2040 / 3030 / 3060 / 4040 / 4080` extrusions; filters out panels/wire meshes (`PANL_*`), thin door-frame trims (`PROF_FR_*`), slot covers, hinges, and locks.
@@ -54,6 +54,12 @@ A **100% pure-frontend static web app (offline-ready PWA)** for importing MayCAD
   - Open (`打开工程 (.mctool)` / `打开文件`) or drag-and-drop `.mctool` / `.scene` files onto the viewport. `localStorage` caches the 10 most recent files with automatic raw-source restoration and zero-loss source re-attach fallback if an older cache lacks raw `.scene` text.
 
 ---
+
+- **v2.4.0**:
+  - **Multi-Product Auto-Annotation Solver (`frontend/core/auto_annotator.js`)**: Adds a non-blocking live-preview panel, per-assembly switching, and explicit one-click undo (synced with `Ctrl+Z`). Enforces a **P0 opposing-screw interlock hard gate** (rejects unbuildable `A+A / A+B / B+A / B+B` deadlocks), separates same-step parallel-beam ordering hints from true `tool_clearance` blockers, achieves low-whistle `A+B+C2` mixed T-junctions, pins whistle-containing & whistle-backup schemes to the bottom of the candidate list, and aligns panel conflict counts with compile-level hole-spacing conflicts (`assembly_conflicts + compile_conflicts`). (*Note: refined `Scheme D · Dual-end C2` admission filtering is deferred to `v2.4.1`.*)
+  - **Multi-Product Spotlight Focus**: Opening Auto-Annotate on multi-product projects automatically focuses Assembly 1 and dims unrelated assemblies to `0.12` ghost opacity while keeping neutral graphite borders on the active assembly (avoiding color clashes with blue `A` screws).
+  - **Right-Forward Isometric Reset View & Native File Access**: Unifies initial load, reset view, and assembly focus to a right-forward isometric angle; integrates the native File System Access API for remembering the source directory and letting users pick custom save locations with graceful fallback.
+  - **Offline Precache Update**: Bumps `sw.js` `CACHE_NAME` to `maycad-machining-v2.4.0` and adds `./core/auto_annotator.js` to `PRECACHE_ASSETS`.
 
 - **v2.3.0**:
   - **Multi-Product Connected-Component Split & Panorama Overview**: Automatically splits disconnected frames into independent assemblies (main frame / standalone frame / compact frame, ordered serially; single-product models remain 100% backward compatible) and appends a final **All Assemblies Overview** step for multi-product projects.
@@ -123,7 +129,7 @@ maycad-machining-tool/
 ├── README.md
 ├── README_EN.md
 └── frontend/
-    ├── index.html             # Main app entry (v2.3.0, local importmap)
+    ├── index.html             # Main app entry (v2.4.0, local importmap)
     ├── guide.html             # Extensible installation guide library
     ├── style.css              # UI, mobile bottom sheets & @media print styles
     ├── manifest.json          # PWA manifest
@@ -139,6 +145,7 @@ maycad-machining-tool/
     │   ├── joint_detector.js  # Pure geometric joint detection & slot splitting
     │   ├── compiler.js        # 4-face mapping, SO(3) rigid grouping & distances
     │   ├── assembly_engine.js # Physics DAG, 30/20·40 nut rule & subassemblies
+    │   ├── auto_annotator.js  # Multi-product auto-annotation solver (P0 interlock gate & A+B+C2)
     │   ├── assembly_animator.js# Screw-axis fly-in, symmetric explode & 2D callout layout
     │   ├── gif_encoder.js     # Zero-dependency 256-color GIF89a encoder
     │   ├── dimension_bounds.js# Pure outer bounds & inner clear-opening calculator
